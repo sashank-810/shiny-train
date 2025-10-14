@@ -185,3 +185,12 @@ export const apiClient: API & {
 // =============================================
 console.log("[API] Using base URL:", API_BASE_URL);
 console.log("[WS] Using WebSocket URL:", WS_URL);
+
+// =============================================
+// 🧠 Debug Log (for verification)
+// =============================================
+console.log("[API] Using base URL:", API_BASE_URL);
+console.log("[WS] Using WebSocket URL:", WS_URL);
+
+// ✅ Expose http for custom endpoint usage (Planner & Nearby Stops)
+export { http };

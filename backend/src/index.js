@@ -27,6 +27,9 @@ import feedbackRoutes from "./routes/feedback.js";
 import alertsRoutes from "./routes/alerts.js";
 import adminRoutes from "./routes/admin.js";
 import driverRoutes from "./routes/driver.js";
+import stopsRoutes from "./routes/stops.js";
+import plannerRoutes from "./routes/planner.js";
+
 
 // -----------------------------------------------------------------------------
 // Environment + Firebase
@@ -284,6 +287,12 @@ app.use("/alerts", alertsRouter);
 
 console.log("🔔 Alerts route mounted (persistent instance).");
 
+// -----------------------------------------------------------------------------
+// Stops and Planner mount (unchanged)
+// -----------------------------------------------------------------------------
+
+app.use("/stops", stopsRoutes());
+app.use("/planner", plannerRoutes());
 // -----------------------------------------------------------------------------
 // Health check (unchanged)
  // -----------------------------------------------------------------------------
