@@ -1,13 +1,21 @@
-// src/screens/DriverMapTab.tsx
 import React, { useEffect, useRef, useState } from "react";
-import { View, Text, StyleSheet, Dimensions, ActivityIndicator, Alert, TouchableOpacity } from "react-native";
+import {
+  View,
+  Text,
+  StyleSheet,
+  Dimensions,
+  ActivityIndicator,
+  Alert,
+  TouchableOpacity,
+} from "react-native";
 import MapView, { Marker, PROVIDER_GOOGLE } from "react-native-maps";
 import * as Location from "expo-location";
 import { useAuth } from "../auth/authContext";
 import { apiClient } from "../api/client";
 import { wsConnect } from "../api/ws"; // ✅ include ws for driver alerts
 
-const ASPECT_RATIO = Dimensions.get("window").width / Dimensions.get("window").height;
+const ASPECT_RATIO =
+  Dimensions.get("window").width / Dimensions.get("window").height;
 
 export default function DriverMapTab() {
   const { token, user } = useAuth();
@@ -25,12 +33,17 @@ export default function DriverMapTab() {
     (async () => {
       const { status } = await Location.requestForegroundPermissionsAsync();
       if (status !== "granted") {
-        Alert.alert("Permission denied", "Location access required for live updates.");
+        Alert.alert(
+          "Permission denied",
+          "Location access required for live updates."
+        );
         setLoading(false);
         return;
       }
 
-      const loc = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High });
+      const loc = await Location.getCurrentPositionAsync({
+        accuracy: Location.Accuracy.High,
+      });
       setLocation(loc);
       setLoading(false);
 
@@ -80,6 +93,31 @@ export default function DriverMapTab() {
   }, []);
 
   // 🧭 Trip controls
+  const detectDirection = async () => {
+    try {
+      const pos = await Location.getCurrentPositionAsync({
+        accuracy: Location.Accuracy.High,
+      });
+      const { latitude, longitude } = pos.coords;
+
+      const { data } = await apiClient.post(
+        "/driver/trip/detect-direction",
+        { vehicleId, lat: latitude, lng: longitude },
+        { headers: { Authorization: `Bearer ${token}` } }
+      );
+
+      Alert.alert(
+        "Direction Detected",
+        `${data.message}\nYou are currently waiting at the ${
+          data.direction === "to" ? "starting" : "ending"
+        } stop.\nDistance to start: ${data.distanceFromStart} m`
+      );
+    } catch (err) {
+      console.error("❌ Direction detection failed:", err);
+      Alert.alert("Error", "Could not detect trip direction");
+    }
+  };
+
   const startTrip = async () => {
     try {
       await apiClient.controlTrip({ vehicleId, action: "start" });
@@ -131,14 +169,19 @@ export default function DriverMapTab() {
       }
     : {
         latitude: 13.0213,
-        longitude: 77.5670,
+        longitude: 77.567,
         latitudeDelta: 0.01,
         longitudeDelta: 0.01 * ASPECT_RATIO,
       };
 
   return (
     <View style={{ flex: 1 }}>
-      <MapView provider={PROVIDER_GOOGLE} style={{ flex: 1 }} initialRegion={region} showsUserLocation>
+      <MapView
+        provider={PROVIDER_GOOGLE}
+        style={{ flex: 1 }}
+        initialRegion={region}
+        showsUserLocation
+      >
         {location && (
           <Marker
             coordinate={{
@@ -154,8 +197,12 @@ export default function DriverMapTab() {
       {/* Control Panel */}
       <View style={styles.panel}>
         <Text style={styles.title}>Vehicle: {vehicleId}</Text>
-        <Text style={styles.status}>Status: {tripActive ? "🟢 Running" : "⚫ Idle"}</Text>
-        <Text style={styles.occ}>Occupancy: {occupancy}/{capacity}</Text>
+        <Text style={styles.status}>
+          Status: {tripActive ? "🟢 Running" : "⚫ Idle"}
+        </Text>
+        <Text style={styles.occ}>
+          Occupancy: {occupancy}/{capacity}
+        </Text>
 
         <View style={styles.row}>
           <TouchableOpacity
@@ -172,6 +219,15 @@ export default function DriverMapTab() {
           </TouchableOpacity>
         </View>
 
+        {/* Detect Direction Button */}
+        <TouchableOpacity
+          style={[styles.btnWide, { backgroundColor: "#6b7280" }]}
+          onPress={detectDirection}
+        >
+          <Text style={styles.btnText}>Detect Direction</Text>
+        </TouchableOpacity>
+
+        {/* Start/Stop Trip Buttons */}
         <View style={styles.row}>
           {!tripActive ? (
             <TouchableOpacity

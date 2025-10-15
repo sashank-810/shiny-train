@@ -1,4 +1,3 @@
-// backend/src/routes/route.js
 import { Router } from "express";
 
 export default function routeRoutes(db) {
@@ -6,14 +5,13 @@ export default function routeRoutes(db) {
 
   /**
    * ✅ GET /routes
-   * Returns all route summaries (id, name, total stops, etc.)
+   * Returns all route summaries
    */
   router.get("/", async (req, res) => {
     try {
       const snapshot = await db.collection("routes").get();
       const routes = snapshot.docs.map((doc) => {
         const d = doc.data();
-
         const routeName = d.route_name || d.line || d.routeName || doc.id;
         const toStops = d.directions?.to || [];
         const froStops = d.directions?.fro || [];
@@ -44,56 +42,8 @@ export default function routeRoutes(db) {
   });
 
   /**
-   * ✅ GET /routes/:id
-   * Returns a single route with all its stops (to + fro)
-   */
-  router.get("/:id", async (req, res) => {
-    try {
-      const { id } = req.params;
-      const routeDoc = await db.collection("routes").doc(id).get();
-
-      if (!routeDoc.exists)
-        return res.status(404).json({ error: "Route not found" });
-
-      const d = routeDoc.data();
-      const routeName = d.route_name || d.line || d.routeName || id;
-
-      const toStops = (d.directions?.to || []).map((s, idx) => ({
-        ...s,
-        lat: s.location?.latitude,
-        lon: s.location?.longitude,
-        direction: "to",
-        sequence: idx,
-        route_id: id,
-        route_name: routeName,
-      }));
-
-      const froStops = (d.directions?.fro || []).map((s, idx) => ({
-        ...s,
-        lat: s.location?.latitude,
-        lon: s.location?.longitude,
-        direction: "fro",
-        sequence: idx,
-        route_id: id,
-        route_name: routeName,
-      }));
-
-      res.json({
-        id,
-        route_name: routeName,
-        directions: { to: toStops, fro: froStops },
-        total_stops: toStops.length + froStops.length,
-      });
-    } catch (err) {
-      console.error("❌ Route detail fetch error:", err);
-      res.status(500).json({ error: "Failed to fetch route detail" });
-    }
-  });
-
-  /**
-   * ✅ GET /stops/all
+   * ✅ GET /routes/stops/all
    * Returns flattened list of all stops across all routes
-   * Used by mobile app to draw map lines and direction toggles
    */
   router.get("/stops/all", async (req, res) => {
     try {
@@ -138,6 +88,102 @@ export default function routeRoutes(db) {
     } catch (err) {
       console.error("❌ Stops fetch error:", err);
       res.status(500).json({ error: "Failed to fetch stops" });
+    }
+  });
+
+  /**
+   * ✅ GET /routes/drivers
+   * Returns all active drivers grouped by route and direction
+   */
+  router.get("/drivers", async (req, res) => {
+    try {
+      const snapshot = await db.collection("vehicles").get();
+      const active = [];
+
+      snapshot.forEach((doc) => {
+        const v = doc.data();
+
+        if (v.status === "active" || v.location) {
+          active.push({
+            id: doc.id,
+            route_id: v.currentRoute ?? "unknown",
+            route_name: v.route_name ?? "Unknown",
+            direction: v.direction ?? "to",
+            lat: v.location?.lat ?? 0,
+            lon: v.location?.lng ?? 0,
+            occupancy: v.occupancy ?? 0,
+            capacity: v.capacity ?? 4,
+            vacant: (v.capacity ?? 4) - (v.occupancy ?? 0),
+            status: v.status ?? "inactive",
+            updated_at: v.location?.timestamp
+              ? new Date(v.location.timestamp).toISOString()
+              : new Date().toISOString(),
+          });
+        }
+      });
+
+      const grouped = {};
+      for (const a of active) {
+        const key = `${a.route_id}_${a.direction}`;
+        if (!grouped[key]) grouped[key] = [];
+        grouped[key].push(a);
+      }
+
+      res.json({
+        count: active.length,
+        grouped,
+        vehicles: active,
+      });
+    } catch (err) {
+      console.error("❌ Drivers fetch error:", err);
+      res.status(500).json({ error: "Failed to fetch active drivers" });
+    }
+  });
+
+  /**
+   * ✅ GET /routes/:id
+   * Returns single route detail
+   */
+  router.get("/:id", async (req, res) => {
+    try {
+      const { id } = req.params;
+      const routeDoc = await db.collection("routes").doc(id).get();
+
+      if (!routeDoc.exists)
+        return res.status(404).json({ error: "Route not found" });
+
+      const d = routeDoc.data();
+      const routeName = d.route_name || d.line || d.routeName || id;
+
+      const toStops = (d.directions?.to || []).map((s, idx) => ({
+        ...s,
+        lat: s.location?.latitude,
+        lon: s.location?.longitude,
+        direction: "to",
+        sequence: idx,
+        route_id: id,
+        route_name: routeName,
+      }));
+
+      const froStops = (d.directions?.fro || []).map((s, idx) => ({
+        ...s,
+        lat: s.location?.latitude,
+        lon: s.location?.longitude,
+        direction: "fro",
+        sequence: idx,
+        route_id: id,
+        route_name: routeName,
+      }));
+
+      res.json({
+        id,
+        route_name: routeName,
+        directions: { to: toStops, fro: froStops },
+        total_stops: toStops.length + froStops.length,
+      });
+    } catch (err) {
+      console.error("❌ Route detail fetch error:", err);
+      res.status(500).json({ error: "Failed to fetch route detail" });
     }
   });
 

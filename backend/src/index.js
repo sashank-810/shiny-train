@@ -1,11 +1,12 @@
 /**
  * backend/src/index.js
- * FINAL — WebSocket auth-first approach (ready to paste)
+ * FINAL — WebSocket auth-first + Direction-aware broadcast (ready to paste)
  *
  * - Waits for initial { type: 'auth', token: '...' } message from client
  * - Verifies JWT and sets ws.userRole from token (role|userRole|type)
  * - Falls back to ?role= or /ws/:role or header if auth not sent in timeout
- * - Keeps all previous features intact (vehicle broadcast, alerts route, etc.)
+ * - Broadcasts all vehicles (with route_id + direction)
+ * - Keeps all previous features intact (alerts, planner, stops, etc.)
  */
 
 import express from "express";
@@ -29,7 +30,6 @@ import adminRoutes from "./routes/admin.js";
 import driverRoutes from "./routes/driver.js";
 import stopsRoutes from "./routes/stops.js";
 import plannerRoutes from "./routes/planner.js";
-
 
 // -----------------------------------------------------------------------------
 // Environment + Firebase
@@ -74,16 +74,16 @@ initFirebase();
 const db = admin.firestore();
 
 // -----------------------------------------------------------------------------
-// Express setup (unchanged behavior)
- // -----------------------------------------------------------------------------
+// Express setup (unchanged)
+// -----------------------------------------------------------------------------
 const app = express();
 app.use(cors());
 app.use(express.json({ limit: "1mb" }));
 
 app.use("/auth", authRoutes(db));
 app.use("/vehicle", authenticate, vehicleRoutes(db));
-app.use("/routes", routeRoutes(db)); // remove authenticate
-app.use("/stops", routeRoutes(db));  // if you plan a separate /stops router
+app.use("/routes", routeRoutes(db)); // routes public (no auth)
+app.use("/stops", routeRoutes(db));  // fallback for stop endpoints
 app.use("/feedback", authenticate, feedbackRoutes(db));
 app.use("/admin", authenticate, adminRoutes(db));
 app.use("/driver", driverRoutes(db));
@@ -95,12 +95,12 @@ console.log("🛠️ Routes loaded successfully.");
 // -----------------------------------------------------------------------------
 const PORT = process.env.PORT || 5001;
 const server = app.listen(PORT, () =>
-  console.log(`🚀 Backend running on http://10.24.240.179:${PORT}`)
+  console.log(`🚀 Backend running on http://10.24.240.208:${PORT}`)
 );
 
 const wss = new WebSocketServer({ noServer: true });
 
-// Upgrade handler: still capture role from path/query if present (used as fallback)
+// Upgrade handler: capture role from path/query if present (fallback)
 server.on("upgrade", (req, socket, head) => {
   try {
     const url = req.url || "";
@@ -133,7 +133,7 @@ server.on("upgrade", (req, socket, head) => {
 });
 
 // -----------------------------------------------------------------------------
-// WebSocket connection handler — FINAL FIXED VERSION ✅
+// WebSocket connection handler — Direction-aware + Auth-first
 // -----------------------------------------------------------------------------
 wss.on("connection", (ws, req) => {
   let roleGuess = req.roleParam || "user";
@@ -149,7 +149,6 @@ wss.on("connection", (ws, req) => {
   const startBroadcast = () => {
     if (broadcastInterval) return;
 
-    // ✅ Persist role on multiple known keys for detectClientRole
     ws.userRole = roleGuess;
     ws.role = ws.userRole;
     ws._roleHint = ws.userRole;
@@ -174,6 +173,7 @@ wss.on("connection", (ws, req) => {
             id: doc.id,
             vehicle_id: v.plateNo ?? doc.id,
             route_id: v.currentRoute ?? "unknown",
+            direction: v.direction ?? "to", // ✅ Direction support added
             lat: v.location?.lat ?? 0,
             lng: v.location?.lng ?? 0,
             occupancy: v.occupancy ?? 0,
@@ -195,25 +195,28 @@ wss.on("connection", (ws, req) => {
     }, 5001);
   };
 
+  // Fallback if auth not received
   authTimer = setTimeout(() => {
     if (!authenticated) {
       console.log(
-        `⏱️ Auth timeout — no auth message received. Proceeding with guessed role=${roleGuess} for ip=${clientIp}`
+        `⏱️ Auth timeout — proceeding with guessed role=${roleGuess} [${clientIp}]`
       );
       startBroadcast();
     }
   }, 4000);
 
+  // Handle messages
   ws.on("message", (raw) => {
     try {
       const msg = JSON.parse(raw.toString());
       if (!msg || typeof msg !== "object") return;
 
+      // 🔐 Handle authentication
       if (msg.type === "auth") {
         clearTimeout(authTimer);
         const token = msg.token || msg.jwt || msg.authToken;
         if (!token) {
-          console.log("⚠️ WS auth message missing token — proceeding with guess role.");
+          console.log("⚠️ WS auth message missing token — using guessed role.");
           startBroadcast();
           return;
         }
@@ -227,9 +230,7 @@ wss.on("connection", (ws, req) => {
             .toLowerCase()
             .trim();
 
-          if (["driver", "user", "admin"].includes(tokenRole)) {
-            roleGuess = tokenRole;
-          }
+          if (["driver", "user", "admin"].includes(tokenRole)) roleGuess = tokenRole;
 
           ws.user = decoded;
           ws.userRole = roleGuess;
@@ -237,15 +238,8 @@ wss.on("connection", (ws, req) => {
           ws._roleHint = ws.userRole;
           authenticated = true;
 
-          ws.send(
-            JSON.stringify({
-              type: "auth_ack",
-              success: true,
-              role: ws.userRole,
-            })
-          );
-
-          console.log(`🔐 Authenticated WS [role=${ws.userRole}, ip=${clientIp}] via token`);
+          ws.send(JSON.stringify({ type: "auth_ack", success: true, role: ws.userRole }));
+          console.log(`🔐 Authenticated WS [role=${ws.userRole}, ip=${clientIp}]`);
         } catch (err) {
           console.warn("❌ WS token verification failed:", err.message);
           ws.send(
@@ -257,6 +251,7 @@ wss.on("connection", (ws, req) => {
         return;
       }
 
+      // 💓 Heartbeat
       if (msg.type === "ping") {
         ws.send(JSON.stringify({ type: "pong", time: Date.now() }));
         return;
@@ -277,35 +272,29 @@ wss.on("connection", (ws, req) => {
   });
 });
 
-
 // -----------------------------------------------------------------------------
 // Alerts mount (unchanged)
- // -----------------------------------------------------------------------------
-
-// create the router only once (so it shares same wss reference)
+// -----------------------------------------------------------------------------
 const alertsRouter = alertsRoutes(db, wss);
 app.use("/alerts", alertsRouter);
-
 console.log("🔔 Alerts route mounted (persistent instance).");
 
 // -----------------------------------------------------------------------------
-// Stops and Planner mount (unchanged)
+// Stops + Planner mount (unchanged)
 // -----------------------------------------------------------------------------
-
 app.use("/stops", stopsRoutes());
 app.use("/planner", plannerRoutes());
+
 // -----------------------------------------------------------------------------
 // Health check (unchanged)
- // -----------------------------------------------------------------------------
+// -----------------------------------------------------------------------------
 app.get("/health", async (req, res) => {
   try {
-    // just ping a normal collection instead
     await db.collection("users").limit(1).get();
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ ok: false, error: err.message });
   }
 });
-
 
 export { db, wss };

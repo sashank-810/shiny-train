@@ -167,27 +167,68 @@ export default function driverRoutes(db, wss) {
   });
 
   // ============================================================
-  // ✅ TRIP START/STOP (Protected)
+  // ✅ TRIP DIRECTION DETECTION (Protected)
+  // Determines whether driver is near TO or FRO end of route
+  // Marks status as "waiting" — trip not auto-started
   // ============================================================
-  router.post("/trip", authenticate, async (req, res) => {
+  router.post("/trip/detect-direction", authenticate, async (req, res) => {
     try {
-      const { vehicleId, action, route_id } = req.body;
+      const { vehicleId, lat, lng } = req.body;
       const driverEmail = req.user?.email;
 
       if (!driverEmail) return res.status(401).json({ error: "Invalid driver token" });
-      if (!vehicleId || !action)
-        return res.status(400).json({ error: "vehicleId & action required" });
+      if (!vehicleId || !lat || !lng)
+        return res.status(400).json({ error: "vehicleId, lat, lng required" });
 
-      let status = "idle";
-      if (action === "start") status = "running";
+      // --- Fetch vehicle document ---
+      const vRef = db.collection("vehicles").doc(vehicleId);
+      const vSnap = await vRef.get();
+      if (!vSnap.exists) return res.status(404).json({ error: "Vehicle not found" });
 
-      await db.collection("vehicles").doc(vehicleId).set(
+      const vehicle = vSnap.data();
+      const routeId = vehicle.currentRoute || vehicle.assignedRouteId || "R1";
+
+      // --- Fetch corresponding route ---
+      const routeSnap = await db.collection("routes").doc(routeId).get();
+      if (!routeSnap.exists)
+        return res.status(404).json({ error: "Route not found" });
+
+      const route = routeSnap.data();
+      const toStops = route.directions?.to || [];
+      const froStops = route.directions?.fro || [];
+
+      if (!toStops.length || !froStops.length)
+        return res.status(400).json({ error: "Incomplete route directions" });
+
+      // --- Compute distances to start/end stops ---
+      const startStop = toStops[0];
+      const endStop = toStops[toStops.length - 1];
+
+      const distToStart = haversine(
+        lat,
+        lng,
+        startStop.location.latitude,
+        startStop.location.longitude
+      );
+      const distToEnd = haversine(
+        lat,
+        lng,
+        endStop.location.latitude,
+        endStop.location.longitude
+      );
+
+      const direction = distToStart <= distToEnd ? "to" : "fro";
+      const now = new Date();
+
+      // --- Update Firestore (set direction only, not running) ---
+      await vRef.set(
         {
           driverEmail,
-          currentRoute: route_id || null,
-          status,
-          [`trip${action === "start" ? "StartedAt" : "EndedAt"}`]:
-            new Date().toISOString(),
+          direction,
+          status: "waiting",
+          directionDetectedAt: now.toISOString(),
+          location: { lat, lng, timestamp: Date.now() },
+          updatedAt: now.toISOString(),
         },
         { merge: true }
       );
@@ -195,24 +236,51 @@ export default function driverRoutes(db, wss) {
       await db.collection("driver_activity").add({
         driverEmail,
         vehicleId,
-        action,
-        route_id,
-        createdAt: new Date().toISOString(),
-        type: "trip_control",
+        routeId,
+        direction,
+        lat,
+        lng,
+        status: "waiting",
+        type: "direction_detected",
+        createdAt: now.toISOString(),
       });
 
-      // 🛰️ Broadcast trip status update
-      broadcastToAll({
-        type: "vehicle_update",
-        data: { id: vehicleId, status, route_id },
+      res.json({
+        ok: true,
+        message: `Direction detected: ${direction.toUpperCase()}`,
+        route: routeId,
+        direction,
+        startStop: startStop.stop_name,
+        endStop: endStop.stop_name,
+        distanceFromStart: Math.round(distToStart),
+        distanceFromEnd: Math.round(distToEnd),
+        status: "waiting",
       });
-
-      res.json({ ok: true });
     } catch (err) {
-      console.error("Trip control error:", err);
+      console.error("🚨 Trip direction detection error:", err);
       res.status(500).json({ error: "Internal server error" });
     }
   });
+
+  /** Utility: Haversine Distance (in meters) */
+  function haversine(lat1, lon1, lat2, lon2) {
+    const R = 6371e3; // meters
+    const φ1 = (lat1 * Math.PI) / 180;
+    const φ2 = (lat2 * Math.PI) / 180;
+    const Δφ = ((lat2 - lat1) * Math.PI) / 180;
+    const Δλ = ((lon2 - lon1) * Math.PI) / 180;
+
+    const a =
+      Math.sin(Δφ / 2) * Math.sin(Δφ / 2) +
+      Math.cos(φ1) *
+        Math.cos(φ2) *
+        Math.sin(Δλ / 2) *
+        Math.sin(Δλ / 2);
+    const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+
+    return R * c;
+  }
+
 
   return router;
 }

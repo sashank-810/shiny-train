@@ -9,14 +9,13 @@ export default function RouteDetailScreen({ route }: any) {
   const [stopsTo, setStopsTo] = useState<any[]>([]);
   const [stopsFro, setStopsFro] = useState<any[]>([]);
   const [direction, setDirection] = useState<"to" | "fro">("to");
-  const [vehicle, setVehicle] = useState<any>(null);
+  const [vehicles, setVehicles] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
 
   // 🔹 Load stops for selected route
   useEffect(() => {
     (async () => {
       try {
-        // ✅ This matches your backend route path
         const { data } = await http.get("/routes/stops/all");
 
         if (!Array.isArray(data)) {
@@ -41,8 +40,6 @@ export default function RouteDetailScreen({ route }: any) {
           .filter((s: any) => s.direction === "fro")
           .sort((a: any, b: any) => (a.sequence ?? 0) - (b.sequence ?? 0));
 
-        console.log(`✅ Found ${toStops.length} to-stops and ${froStops.length} fro-stops`);
-
         setStopsTo(toStops);
         setStopsFro(froStops);
       } catch (err) {
@@ -53,29 +50,43 @@ export default function RouteDetailScreen({ route }: any) {
     })();
   }, []);
 
-  // 🔹 Subscribe to live vehicle updates
+  // 🔹 Load all current drivers (once) + subscribe for live updates
   useEffect(() => {
     let disconnect: any;
     (async () => {
-      disconnect = await client.subscribeVehicles((msg: any) => {
-        if (msg.type === "vehicle") {
-          const v = msg.data;
-          if (
-            String(v.route_id).trim().toLowerCase() ===
-            String(routeData.id).trim().toLowerCase()
-          ) {
-            setVehicle(v);
-          }
+      try {
+        // Initial snapshot from REST
+        const { data } = await http.get("/routes/drivers");
+        if (data?.vehicles) {
+          setVehicles(data.vehicles);
         }
-      });
+
+        // Subscribe for live updates via WebSocket
+        disconnect = await client.subscribeVehicles((msg: any) => {
+          if (msg.type === "vehicle") {
+            const v = msg.data;
+            // Update list reactively
+            setVehicles((prev: any[]) => {
+              const idx = prev.findIndex((p) => p.vehicle_id === v.vehicle_id);
+              const copy = [...prev];
+              if (idx !== -1) copy[idx] = v;
+              else copy.push(v);
+              return copy;
+            });
+          }
+        });
+      } catch (err) {
+        console.warn("Error loading driver data:", err);
+      }
     })();
+
     return () => {
       if (disconnect) disconnect();
     };
   }, []);
 
+  // Get active direction stops
   const stops = direction === "to" ? stopsTo : stopsFro;
-
   const validStops = stops.filter(
     (s) =>
       typeof s.lat === "number" &&
@@ -103,8 +114,17 @@ export default function RouteDetailScreen({ route }: any) {
   const start = validStops[0];
   const end = validStops[validStops.length - 1];
 
+  // Filter vehicles for this route + direction
+  const visibleVehicles = vehicles.filter(
+    (v) =>
+      String(v.route_id).trim().toLowerCase() ===
+        String(routeData.id).trim().toLowerCase() &&
+      v.direction?.toLowerCase() === direction.toLowerCase()
+  );
+
   return (
     <View style={styles.container}>
+      {/* Header */}
       <View style={[styles.headerBar, { backgroundColor: color + "22" }]}>
         <Text style={[styles.header, { color }]}>{routeData.name} Line</Text>
       </View>
@@ -149,6 +169,7 @@ export default function RouteDetailScreen({ route }: any) {
           longitudeDelta: 0.018,
         }}
       >
+        {/* Polyline */}
         <Polyline
           coordinates={validStops.map((s) => ({
             latitude: s.lat,
@@ -158,6 +179,7 @@ export default function RouteDetailScreen({ route }: any) {
           strokeColor={color}
         />
 
+        {/* Stop Markers */}
         {validStops.map((s, i) => (
           <Marker
             key={`${s.stop_name}_${i}`}
@@ -167,14 +189,16 @@ export default function RouteDetailScreen({ route }: any) {
           />
         ))}
 
-        {vehicle && vehicle.lat && vehicle.lng && (
+        {/* Vehicle Markers */}
+        {visibleVehicles.map((v, i) => (
           <Marker
-            coordinate={{ latitude: vehicle.lat, longitude: vehicle.lng }}
-            title={`Bus ${vehicle.vehicle_id}`}
-            description={`Occupancy: ${vehicle.occupancy}/${vehicle.capacity}`}
-            pinColor={"#000"}
+            key={`veh_${v.vehicle_id}_${i}`}
+            coordinate={{ latitude: v.lat, longitude: v.lon }}
+            title={`Bus ${v.vehicle_id}`}
+            description={`Occupancy: ${v.occupancy}/${v.capacity}`}
+            pinColor={v.direction === "to" ? "#000" : "#444"}
           />
-        )}
+        ))}
       </MapView>
 
       {/* Info card */}
@@ -183,18 +207,15 @@ export default function RouteDetailScreen({ route }: any) {
           🚌 <Text style={{ fontWeight: "700" }}>Direction:</Text>{" "}
           {start.stop_name} → {end.stop_name}
         </Text>
-        <Text style={styles.info}>
-          Status: {vehicle?.status === "active" ? "🟢 Running" : "🔴 Inactive"}
-        </Text>
-        <Text style={styles.info}>
-          Occupancy: {vehicle ? `${vehicle.occupancy} / ${vehicle.capacity}` : "N/A"}
-        </Text>
-        <Text style={styles.info}>
-          Last updated:{" "}
-          {vehicle?.updated_at
-            ? new Date(vehicle.updated_at).toLocaleTimeString()
-            : "few seconds ago"}
-        </Text>
+        {visibleVehicles.length > 0 ? (
+          visibleVehicles.map((v, idx) => (
+            <Text key={idx} style={styles.info}>
+              • {v.vehicle_id}: {v.status} — {v.occupancy}/{v.capacity} occupied
+            </Text>
+          ))
+        ) : (
+          <Text style={styles.info}>No active buses in this direction.</Text>
+        )}
       </View>
     </View>
   );

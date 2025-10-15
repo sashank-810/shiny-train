@@ -31,7 +31,7 @@ io.on('connection', (socket) => {
 });
 
 // MongoDB connection
-mongoose.connect('mongodb://10.24.240.179:27017/chat_whatsapp', {
+mongoose.connect('mongodb://10.24.240.208:27017/chat_whatsapp', {
   useNewUrlParser: true,
   useUnifiedTopology: true,
 });

@@ -4,7 +4,7 @@ import axios from "axios";
 // ==========================================================
 // 🌐 BASE API CONFIG
 // ==========================================================
-const API = import.meta.env.VITE_API_BASE || "http://10.24.240.179:5001";
+const API = import.meta.env.VITE_API_BASE || "http://10.24.240.208:5001";
 
 const api = axios.create({
   baseURL: API,
