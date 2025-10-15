@@ -28,10 +28,15 @@ export default function PlannerTab() {
     longitudeDelta: 0.012,
   });
 
+  // Safely parse coordinates
   function parseCoord(s: string) {
     const [lat, lon] = s.split(",").map((x) => Number(x.trim()));
     return { lat, lon };
   }
+
+  // Validate coordinate numbers
+  const validCoord = (c: any) =>
+    c && typeof c.lat === "number" && typeof c.lon === "number" && !isNaN(c.lat) && !isNaN(c.lon);
 
   const fetchNearbyStops = async (coordStr: string) => {
     try {
@@ -84,7 +89,7 @@ export default function PlannerTab() {
     const lines: any = [];
 
     results.steps.forEach((step: any) => {
-      if (step.type === "ride") {
+      if (step.type === "ride" && validCoord(step.from) && validCoord(step.to)) {
         lines.push({
           type: "ride",
           color: routeColors[step.route_name] || "#6b7280",
@@ -93,14 +98,11 @@ export default function PlannerTab() {
             { latitude: step.to.lat, longitude: step.to.lon },
           ],
         });
-      } else if (step.type === "walk") {
+      } else if (step.type === "walk" && validCoord(step.to)) {
         lines.push({
           type: "walk",
           color: "#000",
-          coords: [
-            { latitude: step.to.lat ?? step.to.location?.lat ?? 0,
-              longitude: step.to.lon ?? step.to.location?.lon ?? 0 },
-          ],
+          coords: [{ latitude: step.to.lat, longitude: step.to.lon }],
         });
       }
     });
@@ -155,10 +157,31 @@ export default function PlannerTab() {
 
       <MapView style={styles.map} region={region}>
         {/* origin / dest markers */}
-        <Marker coordinate={parseCoord(origin)} title="Origin" pinColor="#000" />
-        <Marker coordinate={parseCoord(dest)} title="Destination" pinColor="#000" />
+        {(() => {
+          const o = parseCoord(origin);
+          const d = parseCoord(dest);
+          const valid = (x: number) => typeof x === "number" && !isNaN(x);
+          return (
+            <>
+              {valid(o.lat) && valid(o.lon) && (
+                <Marker
+                  coordinate={{ latitude: o.lat, longitude: o.lon }}
+                  title="Origin"
+                  pinColor="#000"
+                />
+              )}
+              {valid(d.lat) && valid(d.lon) && (
+                <Marker
+                  coordinate={{ latitude: d.lat, longitude: d.lon }}
+                  title="Destination"
+                  pinColor="#000"
+                />
+              )}
+            </>
+          );
+        })()}
 
-        {/* Draw walking (dotted black) and transvahan (colored solid) paths */}
+        {/* Draw walking (dotted black) and Transvahan (colored solid) paths */}
         {lines.map((line: any, i: number) => (
           <Polyline
             key={`poly_${i}`}
@@ -169,19 +192,22 @@ export default function PlannerTab() {
           />
         ))}
 
-        {/* Stop markers in matching color */}
-        {results?.steps?.map((s: any, i: number) => {
-          if (s.type === "ride")
-            return (
-              <Marker
-                key={`stop_${i}`}
-                coordinate={{ latitude: s.from.lat, longitude: s.from.lon }}
-                pinColor={routeColors[s.route_name] || "#6b7280"}
-                title={`${s.from.stop_name} (${s.route_name})`}
-              />
-            );
-          return null;
-        })}
+        {/* Stop markers in matching route color */}
+        {results?.steps
+          ?.filter(
+            (s: any) =>
+              s.type === "ride" &&
+              typeof s.from?.lat === "number" &&
+              typeof s.from?.lon === "number"
+          )
+          .map((s: any, i: number) => (
+            <Marker
+              key={`stop_${i}_${s.from.stop_name}_${s.route_id || i}`}
+              coordinate={{ latitude: s.from.lat, longitude: s.from.lon }}
+              pinColor={routeColors[s.route_name] || "#6b7280"}
+              title={`${s.from.stop_name} (${s.route_name})`}
+            />
+          ))}
       </MapView>
 
       {results && (

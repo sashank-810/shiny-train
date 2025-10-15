@@ -82,7 +82,8 @@ app.use(express.json({ limit: "1mb" }));
 
 app.use("/auth", authRoutes(db));
 app.use("/vehicle", authenticate, vehicleRoutes(db));
-app.use("/routes", authenticate, routeRoutes(db));
+app.use("/routes", routeRoutes(db)); // remove authenticate
+app.use("/stops", routeRoutes(db));  // if you plan a separate /stops router
 app.use("/feedback", authenticate, feedbackRoutes(db));
 app.use("/admin", authenticate, adminRoutes(db));
 app.use("/driver", driverRoutes(db));

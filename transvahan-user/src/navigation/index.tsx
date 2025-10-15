@@ -14,13 +14,16 @@ import RouteMapScreen from "../screens/RouteMapScreen";
 import FeedbackScreen from "../screens/FeedbackScreen";
 import SettingsScreen from "../screens/SettingsScreen";
 
-import MapTab from "../screens/MapTab";
 import ScheduleTab from "../screens/ScheduleTab";
 import PlannerTab from "../screens/PlannerTab";
 
 import DriverMapTab from "../screens/DriverMapTab";
 import DriverOccupancyTab from "../screens/DriverOccupancyTab";
 import DriverAlertsTab from "../screens/DriverAlertsTab";
+
+/* 🆕 New screens */
+import RouteSelectorTab from "../screens/RouteSelectorTab";
+import RouteDetailScreen from "../screens/RouteDetailScreen";
 
 const Stack = createNativeStackNavigator();
 const Tab = createBottomTabNavigator();
@@ -35,7 +38,7 @@ function HomeTabs() {
         headerShown: false,
         tabBarActiveTintColor: "#2563eb",
         tabBarIcon: ({ color, size }) => {
-          if (route.name === "Map") return <Ionicons name="map" size={size} color={color} />;
+          if (route.name === "Routes") return <Ionicons name="map" size={size} color={color} />;
           if (route.name === "Schedules") return <Ionicons name="list" size={size} color={color} />;
           if (route.name === "Planner") return <Ionicons name="navigate" size={size} color={color} />;
           if (route.name === "Alerts") return <Ionicons name="alert-circle" size={size} color={color} />;
@@ -43,7 +46,8 @@ function HomeTabs() {
         },
       })}
     >
-      <Tab.Screen name="Map" component={MapTab} />
+      {/* 🆕 Replaced MapTab with new RouteSelectorTab */}
+      <Tab.Screen name="Routes" component={RouteSelectorTab} />
       <Tab.Screen name="Schedules" component={ScheduleTab} />
       <Tab.Screen name="Planner" component={PlannerTab} />
       <Tab.Screen name="Alerts" component={UserAlertsTab} />
@@ -51,7 +55,6 @@ function HomeTabs() {
     </Tab.Navigator>
   );
 }
-
 
 /* -------------------- Driver Tabs -------------------- */
 function DriverTabs() {
@@ -101,6 +104,8 @@ export default function AppNav() {
             <Stack.Screen name="HomeTabs" component={HomeTabs} />
             <Stack.Screen name="RouteMap" component={RouteMapScreen} />
             <Stack.Screen name="Feedback" component={FeedbackScreen} />
+            {/* 🆕 Added route detail screen for each line */}
+            <Stack.Screen name="RouteDetail" component={RouteDetailScreen} />
           </>
         )}
       </Stack.Navigator>

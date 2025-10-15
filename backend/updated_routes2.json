@@ -16,8 +16,8 @@
           {
             "stop_name": "JRD Tata Library",
             "location": {
-              "latitude": 13.016277777777777,
-              "longitude": 77.56625
+              "latitude": 13.016542471745261,
+              "longitude": 77.5661895237742
             },
             "estimated_arrival_time": "00:30"
           },
@@ -50,14 +50,14 @@
             "location": {
               "latitude": 13.019194444444445,
               "longitude": 77.56480555555555
-            },
+            }, 
             "estimated_arrival_time": "02:00"
           },
           {
             "stop_name": "Biological Science Building",
             "location": {
-              "latitude": 13.024472222222222,
-              "longitude": 77.56422222222221
+              "latitude": 13.023527844373127,
+              "longitude": 77.56317834835895
             },
             "estimated_arrival_time": "03:00"
           },
@@ -82,8 +82,8 @@
           {
             "stop_name": "Biological Science Building",
             "location": {
-              "latitude": 13.024472222222222,
-              "longitude": 77.56422222222221
+              "latitude": 13.023527844373127,
+              "longitude": 77.56317834835895
             },
             "estimated_arrival_time": "00:30"
           },
@@ -122,8 +122,8 @@
           {
             "stop_name": "JRD Tata Library",
             "location": {
-              "latitude": 13.016277777777777,
-              "longitude": 77.56625
+              "latitude": 13.016542471745261,
+              "longitude": 77.5661895237742
             },
             "estimated_arrival_time": "04:50"
           },
