@@ -7,19 +7,36 @@ function genId() {
 
 function normalizeDirections(directions = {}) {
   const to = Array.isArray(directions.to) ? directions.to : [];
-  const fro = Array.isArray(directions.fro) ? directions.fro : [];
+  let fro = Array.isArray(directions.fro) ? directions.fro : [];
+
   const norm = (arr) =>
     arr.map((s, i) => ({
-      stop_id: s.stop_id || s.id || genId(),
+      stop_id: s.stop_id || s.id || Math.random().toString(36).slice(2),
       stop_name: s.stop_name || s.name || `Stop ${i + 1}`,
       location: {
         latitude: Number(s.location?.latitude ?? s.lat ?? 0),
         longitude: Number(s.location?.longitude ?? s.lng ?? s.lon ?? 0),
       },
       sequence: Number.isFinite(s.sequence) ? Number(s.sequence) : i,
+      // copy through any extra fields to preserve metadata like estimated_arrival_time
+      ...Object.fromEntries(
+        Object.entries(s || {}).filter(([k]) => !["stop_id","id","stop_name","name","location","lat","lon","lng","sequence"].includes(k))
+      ),
     }));
-  return { to: norm(to), fro: norm(fro) };
+
+  const toN = norm(to);
+  let froN = norm(fro);
+
+  // ✅ If fro not provided, auto-reverse 'to'
+  if (!fro.length) {
+    froN = [...toN].reverse().map((s, i) => ({ ...s, sequence: i }));
+  } else {
+    // make sure sequences are consistent if fro was provided
+    froN = froN.map((s, i) => ({ ...s, sequence: Number.isFinite(s.sequence) ? Number(s.sequence) : i }));
+  }
+  return { to: toN, fro: froN };
 }
+
 
 export default function routeRoutes(db) {
   const router = Router();

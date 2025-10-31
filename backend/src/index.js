@@ -95,7 +95,7 @@ console.log("🛠️ Routes loaded successfully.");
 // -----------------------------------------------------------------------------
 const PORT = process.env.PORT || 5001;
 const server = app.listen(PORT, () =>
-  console.log(`🚀 Backend running on http://10.217.31.173:${PORT}`)
+  console.log(`🚀 Backend running on http://10.81.30.77:${PORT}`)
 );
 
 const wss = new WebSocketServer({ noServer: true });
