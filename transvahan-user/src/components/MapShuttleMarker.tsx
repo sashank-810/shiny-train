@@ -1,9 +1,9 @@
-// src/components/MapShuttleMarker.tsx
 import React from "react";
 import { View, Text, StyleSheet } from "react-native";
 
 export default function MapShuttleMarker({ vehicle }: { vehicle: any }) {
-  const vacant = vehicle.vacant ?? (vehicle.capacity - (vehicle.occupancy || 0));
+  const vac = (vehicle.capacity ?? 0) - (vehicle.occupancy ?? 0);
+  const vacant = Number.isFinite(vac) ? Math.max(0, vac) : 0;
   const color = vacant > 0 ? "#16a34a" : "#ef4444"; // green or red
 
   return (

@@ -8,7 +8,7 @@ import {
   Alert,
   TouchableOpacity,
 } from "react-native";
-import MapView, { Marker, PROVIDER_GOOGLE } from "react-native-maps";
+import MapView, { Marker, UrlTile } from "react-native-maps";
 import * as Location from "expo-location";
 import { useAuth } from "../auth/authContext";
 import { apiClient } from "../api/client";
@@ -177,11 +177,20 @@ export default function DriverMapTab() {
   return (
     <View style={{ flex: 1 }}>
       <MapView
-        provider={PROVIDER_GOOGLE}
         style={{ flex: 1 }}
+        // 👇 IMPORTANT: remove Apple basemap on iOS
+        mapType="none"
         initialRegion={region}
         showsUserLocation
       >
+        {/* ✅ OpenStreetMap tiles */}
+        <UrlTile
+          urlTemplate="https://tile.openstreetmap.org/{z}/{x}/{y}.png"
+          maximumZ={19}
+          flipY={false}
+          zIndex={0}
+        />
+
         {location && (
           <Marker
             coordinate={{
@@ -193,6 +202,11 @@ export default function DriverMapTab() {
           />
         )}
       </MapView>
+
+      {/* OSM attribution (required) */}
+      <View style={styles.attribution}>
+        <Text style={styles.attrText}>© OpenStreetMap contributors</Text>
+      </View>
 
       {/* Control Panel */}
       <View style={styles.panel}>
@@ -280,4 +294,14 @@ const styles = StyleSheet.create({
     marginTop: 10,
   },
   btnText: { color: "#fff", fontWeight: "700", fontSize: 16 },
+  attribution: {
+    position: "absolute",
+    right: 8,
+    bottom: 8,
+    backgroundColor: "rgba(255,255,255,0.9)",
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 6,
+  },
+  attrText: { fontSize: 10, color: "#111" },
 });
