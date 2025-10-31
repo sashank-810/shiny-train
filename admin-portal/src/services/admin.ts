@@ -1,10 +1,9 @@
-// admin-portal/src/services/admin.ts
 import axios from "axios";
 
 // ==========================================================
 // 🌐 BASE API CONFIG
 // ==========================================================
-const API = import.meta.env.VITE_API_BASE || "http://10.24.240.208:5001";
+const API = import.meta.env.VITE_API_BASE || "https://derick-unmentionable-overdistantly.ngrok-free.dev";
 
 const api = axios.create({
   baseURL: API,
@@ -47,7 +46,17 @@ export const adminLogin = (payload: { email: string; password: string }) =>
 // ==========================================================
 // 🧑‍✈️ DRIVERS
 // ==========================================================
-export const fetchDrivers = () => api.get("/admin/drivers");
+// 🔧 Always normalize to an array so UI never crashes on .map()
+export const fetchDrivers = async (): Promise<Array<{id:string; name?:string; email?:string}>> => {
+  const res = await api.get("/admin/drivers");
+  const raw = res.data;
+  if (Array.isArray(raw)) return raw;
+  if (Array.isArray(raw?.drivers)) return raw.drivers;
+  if (Array.isArray(raw?.data)) return raw.data;
+  if (Array.isArray(raw?.items)) return raw.items;
+  if (raw && typeof raw === "object") return Object.values(raw);
+  return [];
+};
 
 export const createDriver = (payload: {
   name: string;
@@ -65,7 +74,18 @@ export const deleteDriver = (id: string) => api.delete(`/admin/drivers/${id}`);
 // ==========================================================
 // 🚍 VEHICLES
 // ==========================================================
-export const fetchVehicles = () => api.get("/vehicle");
+// Always normalize to an array so UI never crashes on .map()
+export const fetchVehicles = async (): Promise<Array<any>> => {
+  const res = await api.get("/vehicle");
+  const raw = res.data;
+  if (Array.isArray(raw)) return raw;
+  if (Array.isArray(raw?.vehicles)) return raw.vehicles;
+  if (Array.isArray(raw?.data)) return raw.data;
+  if (Array.isArray(raw?.items)) return raw.items;
+  if (raw && typeof raw === "object") return Object.values(raw);
+  return [];
+};
+
 
 // ==========================================================
 // 📊 REPORTS
@@ -75,7 +95,18 @@ export const fetchReports = () => api.get("/admin/analytics");
 // ==========================================================
 // 👤 USERS
 // ==========================================================
-export const fetchUsers = () => api.get("/auth/users");
+// Always normalize to an array so UI never crashes on .map()
+export const fetchUsers = async (): Promise<Array<any>> => {
+  const res = await api.get("/auth/users");
+  const raw = res.data;
+  if (Array.isArray(raw)) return raw;
+  if (Array.isArray(raw?.users)) return raw.users;
+  if (Array.isArray(raw?.data)) return raw.data;
+  if (Array.isArray(raw?.items)) return raw.items;
+  if (raw && typeof raw === "object") return Object.values(raw);
+  return [];
+};
+
 
 // ==========================================================
 // 🔔 NOTIFICATIONS / ALERTS

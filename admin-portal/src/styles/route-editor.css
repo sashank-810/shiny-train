@@ -7,6 +7,9 @@
 .seg { display: inline-flex; border: 1px solid #ddd; border-radius: 8px; overflow: hidden; }
 .seg-btn { padding: 6px 10px; background: #f6f6f6; border: none; cursor: pointer; }
 .seg-btn.active { background: #2563eb; color: #fff; }
+.map-search .btn { background: #2563eb; color: #fff; border-radius: 8px; border: none; padding: 6px 10px; }
+.search-item:hover { background: #f3f4f6; }
+
 
 .re-body { display: grid; grid-template-columns: 2fr 1fr; gap: 12px; }
 .map-col, .list-col { background: #fff; border-radius: 10px; overflow: hidden; box-shadow: 0 1px 4px rgba(0,0,0,.08); }
