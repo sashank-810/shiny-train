@@ -1,4 +1,3 @@
-// /admin-portal/src/App.tsx
 import React from "react";
 import { BrowserRouter as Router, Routes, Route, Navigate } from "react-router-dom";
 import Sidebar from "./components/sidebar";
@@ -10,6 +9,7 @@ import Reports from "./routes/Reports";
 import Users from "./routes/Users";
 import Notifications from "./routes/Notifications";
 import AdminLogin from "./routes/AdminLogin";
+import RoutesEditor from "./routes/RoutesEditor";
 import { useAuth } from "./context/AuthContext";
 
 export default function App() {
@@ -31,6 +31,7 @@ export default function App() {
                   <Route path="/reports" element={<Reports />} />
                   <Route path="/users" element={<Users />} />
                   <Route path="/notifications" element={<Notifications />} />
+                  <Route path="/routes" element={<RoutesEditor />} />
                   <Route path="*" element={<Navigate to="/" replace />} />
                 </Routes>
               </div>
