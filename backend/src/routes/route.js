@@ -1,12 +1,32 @@
 import { Router } from "express";
+import { authenticate, requireAdmin } from "../middleware/auth.js";
+
+function genId() {
+  return Math.random().toString(36).slice(2, 10) + Math.random().toString(36).slice(2, 10);
+}
+
+function normalizeDirections(directions = {}) {
+  const to = Array.isArray(directions.to) ? directions.to : [];
+  const fro = Array.isArray(directions.fro) ? directions.fro : [];
+  const norm = (arr) =>
+    arr.map((s, i) => ({
+      stop_id: s.stop_id || s.id || genId(),
+      stop_name: s.stop_name || s.name || `Stop ${i + 1}`,
+      location: {
+        latitude: Number(s.location?.latitude ?? s.lat ?? 0),
+        longitude: Number(s.location?.longitude ?? s.lng ?? s.lon ?? 0),
+      },
+      sequence: Number.isFinite(s.sequence) ? Number(s.sequence) : i,
+    }));
+  return { to: norm(to), fro: norm(fro) };
+}
 
 export default function routeRoutes(db) {
   const router = Router();
 
-  /**
-   * ✅ GET /routes
-   * Returns all route summaries
-   */
+  // ----------------------------------------------------------------------------
+  // PUBLIC: GET routes summary
+  // ----------------------------------------------------------------------------
   router.get("/", async (req, res) => {
     try {
       const snapshot = await db.collection("routes").get();
@@ -15,25 +35,20 @@ export default function routeRoutes(db) {
         const routeName = d.route_name || d.line || d.routeName || doc.id;
         const toStops = d.directions?.to || [];
         const froStops = d.directions?.fro || [];
-
         return {
           id: doc.id,
           route_id: doc.id,
           route_name: routeName,
           to_count: toStops.length,
           fro_count: froStops.length,
-          start:
-            toStops.length > 0
-              ? toStops[0].stop_name
-              : d.start?.name || "Unknown",
+          start: toStops[0]?.stop_name || d.start?.name || "Unknown",
           end:
-            toStops.length > 0
-              ? toStops[toStops.length - 1].stop_name
-              : d.end?.name || "Unknown",
+            (toStops[toStops.length - 1]?.stop_name) ||
+            d.end?.name ||
+            "Unknown",
           directions: d.directions || {},
         };
       });
-
       res.json(routes);
     } catch (err) {
       console.error("❌ Routes fetch error:", err);
@@ -41,20 +56,17 @@ export default function routeRoutes(db) {
     }
   });
 
-  /**
-   * ✅ GET /routes/stops/all
-   * Returns flattened list of all stops across all routes
-   */
+  // ----------------------------------------------------------------------------
+  // PUBLIC: GET flattened stops
+  // ----------------------------------------------------------------------------
   router.get("/stops/all", async (req, res) => {
     try {
       const snapshot = await db.collection("routes").get();
       const stops = [];
-
       snapshot.forEach((doc) => {
         const d = doc.data();
         const route_id = doc.id;
         const route_name = d.route_name || d.line || route_id;
-
         if (d.directions?.to) {
           d.directions.to.forEach((s, idx) => {
             stops.push({
@@ -68,7 +80,6 @@ export default function routeRoutes(db) {
             });
           });
         }
-
         if (d.directions?.fro) {
           d.directions.fro.forEach((s, idx) => {
             stops.push({
@@ -83,7 +94,6 @@ export default function routeRoutes(db) {
           });
         }
       });
-
       res.json(stops);
     } catch (err) {
       console.error("❌ Stops fetch error:", err);
@@ -91,18 +101,15 @@ export default function routeRoutes(db) {
     }
   });
 
-  /**
-   * ✅ GET /routes/drivers
-   * Returns all active drivers grouped by route and direction
-   */
+  // ----------------------------------------------------------------------------
+  // PUBLIC: GET drivers by route
+  // ----------------------------------------------------------------------------
   router.get("/drivers", async (req, res) => {
     try {
       const snapshot = await db.collection("vehicles").get();
       const active = [];
-
       snapshot.forEach((doc) => {
         const v = doc.data();
-
         if (v.status === "active" || v.location) {
           active.push({
             id: doc.id,
@@ -121,56 +128,45 @@ export default function routeRoutes(db) {
           });
         }
       });
-
       const grouped = {};
       for (const a of active) {
         const key = `${a.route_id}_${a.direction}`;
         if (!grouped[key]) grouped[key] = [];
         grouped[key].push(a);
       }
-
-      res.json({
-        count: active.length,
-        grouped,
-        vehicles: active,
-      });
+      res.json({ count: active.length, grouped, vehicles: active });
     } catch (err) {
       console.error("❌ Drivers fetch error:", err);
       res.status(500).json({ error: "Failed to fetch active drivers" });
     }
   });
 
-  /**
-   * ✅ GET /routes/:id
-   * Returns single route detail
-   */
+  // ----------------------------------------------------------------------------
+  // PUBLIC: GET single route detail
+  // ----------------------------------------------------------------------------
   router.get("/:id", async (req, res) => {
     try {
       const { id } = req.params;
       const routeDoc = await db.collection("routes").doc(id).get();
-
-      if (!routeDoc.exists)
-        return res.status(404).json({ error: "Route not found" });
+      if (!routeDoc.exists) return res.status(404).json({ error: "Route not found" });
 
       const d = routeDoc.data();
       const routeName = d.route_name || d.line || d.routeName || id;
-
       const toStops = (d.directions?.to || []).map((s, idx) => ({
         ...s,
         lat: s.location?.latitude,
         lon: s.location?.longitude,
         direction: "to",
-        sequence: idx,
+        sequence: Number.isFinite(s.sequence) ? s.sequence : idx,
         route_id: id,
         route_name: routeName,
       }));
-
       const froStops = (d.directions?.fro || []).map((s, idx) => ({
         ...s,
         lat: s.location?.latitude,
         lon: s.location?.longitude,
         direction: "fro",
-        sequence: idx,
+        sequence: Number.isFinite(s.sequence) ? s.sequence : idx,
         route_id: id,
         route_name: routeName,
       }));
@@ -184,6 +180,148 @@ export default function routeRoutes(db) {
     } catch (err) {
       console.error("❌ Route detail fetch error:", err);
       res.status(500).json({ error: "Failed to fetch route detail" });
+    }
+  });
+
+  // ============================================================================
+  // ADMIN CRUD (protected)
+  // ============================================================================
+
+  // Create a route (line)
+  router.post("/", authenticate, requireAdmin, async (req, res) => {
+    try {
+      const { route_name } = req.body || {};
+      if (!route_name || !String(route_name).trim()) {
+        return res.status(400).json({ error: "route_name is required" });
+      }
+      const ref = await db.collection("routes").add({
+        route_name: String(route_name).trim(),
+        directions: { to: [], fro: [] },
+        created_at: new Date().toISOString(),
+      });
+      res.json({ id: ref.id });
+    } catch (err) {
+      console.error("❌ Create route error:", err);
+      res.status(500).json({ error: "Failed to create route" });
+    }
+  });
+
+  // Update route (name + full directions payload)
+  router.put("/:id", authenticate, requireAdmin, async (req, res) => {
+    try {
+      const { id } = req.params;
+      const { route_name, directions } = req.body || {};
+      const payload = {};
+      if (route_name) payload["route_name"] = String(route_name).trim();
+      if (directions) payload["directions"] = normalizeDirections(directions);
+
+      await db.collection("routes").doc(id).set(payload, { merge: true });
+      res.json({ ok: true });
+    } catch (err) {
+      console.error("❌ Update route error:", err);
+      res.status(500).json({ error: "Failed to update route" });
+    }
+  });
+
+  // Delete route
+  router.delete("/:id", authenticate, requireAdmin, async (req, res) => {
+    try {
+      const { id } = req.params;
+      await db.collection("routes").doc(id).delete();
+      res.json({ ok: true });
+    } catch (err) {
+      console.error("❌ Delete route error:", err);
+      res.status(500).json({ error: "Failed to delete route" });
+    }
+  });
+
+  // OPTIONAL granular endpoints (if you ever want per-stop edits server-side)
+
+  // Add a stop
+  router.post("/:id/stops", authenticate, requireAdmin, async (req, res) => {
+    try {
+      const { id } = req.params;
+      const { direction = "to", stop_name, latitude, longitude } = req.body || {};
+      if (!["to", "fro"].includes(direction)) return res.status(400).json({ error: "direction must be 'to' or 'fro'" });
+      if (!stop_name) return res.status(400).json({ error: "stop_name required" });
+
+      const doc = await db.collection("routes").doc(id).get();
+      if (!doc.exists) return res.status(404).json({ error: "Route not found" });
+      const d = doc.data() || {};
+      const dirs = normalizeDirections(d.directions || {});
+      const newStop = {
+        stop_id: genId(),
+        stop_name: String(stop_name),
+        location: { latitude: Number(latitude), longitude: Number(longitude) },
+        sequence: dirs[direction].length,
+      };
+      dirs[direction].push(newStop);
+      await db.collection("routes").doc(id).set({ directions: dirs }, { merge: true });
+      res.json(newStop);
+    } catch (err) {
+      console.error("❌ Add stop error:", err);
+      res.status(500).json({ error: "Failed to add stop" });
+    }
+  });
+
+  // Update a stop
+  router.put("/:id/stops/:stopId", authenticate, requireAdmin, async (req, res) => {
+    try {
+      const { id, stopId } = req.params;
+      const { direction = "to", stop_name, latitude, longitude, sequence } = req.body || {};
+      if (!["to", "fro"].includes(direction)) return res.status(400).json({ error: "direction must be 'to' or 'fro'" });
+
+      const doc = await db.collection("routes").doc(id).get();
+      if (!doc.exists) return res.status(404).json({ error: "Route not found" });
+      const d = doc.data() || {};
+      const dirs = normalizeDirections(d.directions || {});
+      const idx = dirs[direction].findIndex((s) => s.stop_id === stopId);
+      if (idx < 0) return res.status(404).json({ error: "Stop not found" });
+
+      const prev = dirs[direction][idx];
+      const next = { ...prev };
+      if (stop_name) next.stop_name = String(stop_name);
+      if (Number.isFinite(latitude) && Number.isFinite(longitude)) {
+        next.location = { latitude: Number(latitude), longitude: Number(longitude) };
+      }
+      dirs[direction][idx] = next;
+
+      // re-order if sequence provided
+      if (Number.isFinite(sequence)) {
+        const arr = dirs[direction];
+        const [moved] = arr.splice(idx, 1);
+        const target = Math.max(0, Math.min(arr.length, Number(sequence)));
+        arr.splice(target, 0, moved);
+        dirs[direction] = arr.map((s, i) => ({ ...s, sequence: i }));
+      }
+
+      await db.collection("routes").doc(id).set({ directions: dirs }, { merge: true });
+      res.json({ ok: true });
+    } catch (err) {
+      console.error("❌ Update stop error:", err);
+      res.status(500).json({ error: "Failed to update stop" });
+    }
+  });
+
+  // Delete a stop
+  router.delete("/:id/stops/:stopId", authenticate, requireAdmin, async (req, res) => {
+    try {
+      const { id, stopId } = req.params;
+      const { direction = "to" } = req.query;
+      const dir = typeof direction === "string" ? direction : "to";
+      if (!["to", "fro"].includes(dir)) return res.status(400).json({ error: "direction must be 'to' or 'fro'" });
+
+      const doc = await db.collection("routes").doc(id).get();
+      if (!doc.exists) return res.status(404).json({ error: "Route not found" });
+      const d = doc.data() || {};
+      const dirs = normalizeDirections(d.directions || {});
+      dirs[dir] = dirs[dir].filter((s) => s.stop_id !== stopId).map((s, i) => ({ ...s, sequence: i }));
+
+      await db.collection("routes").doc(id).set({ directions: dirs }, { merge: true });
+      res.json({ ok: true });
+    } catch (err) {
+      console.error("❌ Delete stop error:", err);
+      res.status(500).json({ error: "Failed to delete stop" });
     }
   });
 
