@@ -2,7 +2,6 @@
  * backend/src/index.js
  * WebSocket auth-first + Direction-aware broadcast + robust CORS for ngrok
  */
-
 import express from "express";
 import admin from "firebase-admin";
 import dotenv from "dotenv";
@@ -24,6 +23,7 @@ import adminRoutes from "./routes/admin.js";
 import driverRoutes from "./routes/driver.js";
 import stopsRoutes from "./routes/stops.js";
 import plannerRoutes from "./routes/planner.js";
+import liveRoutes from "./routes/live.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -46,10 +46,7 @@ function initFirebase() {
     return admin.app();
   }
 
-  const servicePath = path.resolve(
-    process.cwd(),
-    process.env.GOOGLE_APPLICATION_CREDENTIALS || ""
-  );
+  const servicePath = path.resolve(process.cwd(), process.env.GOOGLE_APPLICATION_CREDENTIALS || "");
   if (!fs.existsSync(servicePath)) {
     console.error("❌ Missing service account JSON:", servicePath);
     process.exit(1);
@@ -67,25 +64,18 @@ initFirebase();
 const db = admin.firestore();
 
 // ----------------------------------------------------------------------------
-// Express + CORS (explicit to allow Authorization + ngrok header)
+// Express + CORS for ngrok
 // ----------------------------------------------------------------------------
 const app = express();
 
 const corsOptions = {
-  origin: (origin, cb) => cb(null, true),          // allow all (or list your domains)
+  origin: (origin, cb) => cb(null, true),
   credentials: true,
   methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-  allowedHeaders: [
-    "Content-Type",
-    "Authorization",
-    "ngrok-skip-browser-warning",
-    "X-Requested-With",
-  ],
-  exposedHeaders: [],
+  allowedHeaders: ["Content-Type", "Authorization", "ngrok-skip-browser-warning", "X-Requested-With"],
 };
 
 app.use((req, res, next) => {
-  // ensure header survives through proxies
   if (req.headers["ngrok-skip-browser-warning"] === undefined) {
     req.headers["ngrok-skip-browser-warning"] = "true";
   }
@@ -96,14 +86,13 @@ app.use((req, res, next) => {
 app.use(cors(corsOptions));
 app.use(express.json({ limit: "1mb" }));
 
-// Routers
+// Public/Protected routers that don't need wss
 app.use("/auth", authRoutes(db));
 app.use("/vehicle", authenticate, vehicleRoutes(db));
-app.use("/routes", routeRoutes(db));      // public: read + admin-protected write inside
+app.use("/routes", routeRoutes(db));      // read public; write guarded inside
 app.use("/stops", routeRoutes(db));       // legacy fallback
 app.use("/feedback", authenticate, feedbackRoutes(db));
 app.use("/admin", authenticate, adminRoutes(db));
-app.use("/driver", driverRoutes(db));
 
 console.log("🛠️ Routes loaded successfully.");
 
@@ -146,13 +135,10 @@ server.on("upgrade", (req, socket, head) => {
   });
 });
 
-// WebSocket
+// WebSocket loop
 wss.on("connection", (ws, req) => {
   let roleGuess = req.roleParam || "user";
-  const clientIp =
-    req.headers["x-forwarded-for"]?.split(",")[0] ||
-    req.socket.remoteAddress ||
-    "unknown";
+  const clientIp = req.headers["x-forwarded-for"]?.split(",")[0] || req.socket.remoteAddress || "unknown";
 
   let broadcastInterval = null;
   let authTimer = null;
@@ -162,16 +148,9 @@ wss.on("connection", (ws, req) => {
     if (broadcastInterval) return;
 
     ws.userRole = roleGuess;
-    ws.role = ws.userRole;
-    ws._roleHint = ws.userRole;
 
     try {
-      ws.send(
-        JSON.stringify({
-          type: "welcome",
-          data: { role: ws.userRole, ip: clientIp, time: new Date().toISOString() },
-        })
-      );
+      ws.send(JSON.stringify({ type: "welcome", data: { role: ws.userRole, ip: clientIp, time: new Date().toISOString() } }));
     } catch {}
 
     broadcastInterval = setInterval(async () => {
@@ -193,8 +172,8 @@ wss.on("connection", (ws, req) => {
             updated_at: v.location?.timestamp
               ? new Date(v.location.timestamp).toISOString()
               : new Date().toISOString(),
+            demand_high: !!v.demand_high,
           };
-
           if (ws.readyState === ws.OPEN) {
             ws.send(JSON.stringify({ type: "vehicle", data: shaped }));
           }
@@ -202,14 +181,11 @@ wss.on("connection", (ws, req) => {
       } catch (err) {
         console.error("WebSocket broadcast error:", err);
       }
-    }, 5001);
+    }, 5000);
   };
 
-  // Fallback if auth not received
   authTimer = setTimeout(() => {
-    if (!authenticated) {
-      startBroadcast();
-    }
+    if (!authenticated) startBroadcast();
   }, 4000);
 
   ws.on("message", (raw) => {
@@ -228,20 +204,13 @@ wss.on("connection", (ws, req) => {
         try {
           const secret = process.env.JWT_SECRET || "secret";
           const decoded = jwt.verify(token, secret);
-          const tokenRole = (decoded.role || decoded.userRole || decoded.type || "")
-            .toString()
-            .toLowerCase()
-            .trim();
+          const tokenRole = (decoded.role || decoded.userRole || decoded.type || "").toString().toLowerCase().trim();
           if (["driver", "user", "admin"].includes(tokenRole)) roleGuess = tokenRole;
-
           ws.user = decoded;
           ws.userRole = roleGuess;
-          ws.role = ws.userRole;
-          ws._roleHint = ws.userRole;
           authenticated = true;
-
           ws.send(JSON.stringify({ type: "auth_ack", success: true, role: ws.userRole }));
-        } catch (err) {
+        } catch {
           ws.send(JSON.stringify({ type: "auth_ack", success: false, error: "invalid_token" }));
         } finally {
           startBroadcast();
@@ -253,8 +222,8 @@ wss.on("connection", (ws, req) => {
         ws.send(JSON.stringify({ type: "pong", time: Date.now() }));
         return;
       }
-    } catch (err) {
-      console.warn("WS parse error:", err);
+    } catch {
+      // ignore
     }
   });
 
@@ -262,17 +231,14 @@ wss.on("connection", (ws, req) => {
     if (authTimer) clearTimeout(authTimer);
     if (broadcastInterval) clearInterval(broadcastInterval);
   });
-
-  ws.on("error", (err) => {
-    console.warn(`WS error [ip=${clientIp}]:`, err);
-  });
 });
 
-// Alerts / Stops / Planner / Health
-const alertsRouter = alertsRoutes(db, wss);
-app.use("/alerts", alertsRouter);
+// Mount routes that need access to wss
+app.use("/driver", driverRoutes(db, wss));
+app.use("/alerts", alertsRoutes(db, wss));
 app.use("/stops", stopsRoutes());
 app.use("/planner", plannerRoutes());
+app.use("/live", liveRoutes(db, wss));
 
 app.get("/health", async (_req, res) => {
   try {
@@ -282,8 +248,5 @@ app.get("/health", async (_req, res) => {
     res.status(500).json({ ok: false, error: err.message });
   }
 });
-
-import liveRoutes from "./routes/live.js";
-app.use("/live", liveRoutes(db, wss));
 
 export { db, wss };

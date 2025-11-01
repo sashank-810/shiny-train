@@ -11,18 +11,13 @@ export default function driverRoutes(db, wss) {
   const broadcastToAll = (payloadObj) => {
     if (!wss) return;
     const payload = JSON.stringify(payloadObj);
-    let count = 0;
     wss.clients.forEach((client) => {
       try {
-        if (client.readyState === 1) {
-          client.send(payload);
-          count++;
-        }
+        if (client.readyState === 1) client.send(payload);
       } catch (err) {
-        console.warn("⚠️ WS send error (occupancy):", err);
+        // ignore
       }
     });
-    console.log(`📡 Broadcasted to ${count} clients →`, payloadObj.type);
   };
 
   // ============================================================
@@ -76,11 +71,11 @@ export default function driverRoutes(db, wss) {
   // ============================================================
   router.post("/telemetry", authenticate, async (req, res) => {
     try {
-      const { vehicleId, lat, lng, occupancy, status, route_id } = req.body;
+      const { vehicleId, lat, lng, occupancy, status, route_id, direction } = req.body;
       const driverEmail = req.user?.email;
 
       if (!driverEmail) return res.status(401).json({ error: "Invalid driver token" });
-      if (!vehicleId || !lat || !lng)
+      if (!vehicleId || typeof lat !== "number" || typeof lng !== "number")
         return res.status(400).json({ error: "vehicleId, lat, lng required" });
 
       const vRef = db.collection("vehicles").doc(vehicleId);
@@ -90,25 +85,18 @@ export default function driverRoutes(db, wss) {
         occupancy: typeof occupancy === "number" ? occupancy : undefined,
         status: status || "active",
         currentRoute: route_id || null,
+        direction: direction || undefined,
         updatedAt: new Date().toISOString(),
       };
 
       await vRef.set(update, { merge: true });
       await db.collection("driver_activity").add({
-        driverEmail,
-        vehicleId,
-        lat,
-        lng,
-        occupancy,
-        status,
-        route_id,
+        driverEmail, vehicleId, lat, lng, occupancy, status, route_id,
         type: "telemetry",
         createdAt: new Date().toISOString(),
       });
 
-      // 🛰️ Broadcast telemetry update to users
       broadcastToAll({ type: "vehicle_update", data: { id: vehicleId, ...update } });
-
       res.json({ ok: true });
     } catch (err) {
       console.error("Telemetry error:", err);
@@ -141,22 +129,13 @@ export default function driverRoutes(db, wss) {
       });
 
       await db.collection("driver_activity").add({
-        driverEmail,
-        vehicleId,
-        delta,
-        type: "occupancy_change",
+        driverEmail, vehicleId, delta, type: "occupancy_change",
         createdAt: new Date().toISOString(),
       });
 
-      // 🛰️ Broadcast occupancy change to all connected clients
       broadcastToAll({
         type: "vehicle_update",
-        data: {
-          id: vehicleId,
-          occupancy: next,
-          capacity,
-          updatedAt: new Date().toISOString(),
-        },
+        data: { id: vehicleId, occupancy: next, capacity, updatedAt: new Date().toISOString() },
       });
 
       res.json({ ok: true, occupancy: next, capacity });
@@ -167,9 +146,94 @@ export default function driverRoutes(db, wss) {
   });
 
   // ============================================================
+  // ✅ DRIVER → DEMAND SIGNAL (Protected)
+  //    Driver taps button "High demand here" (or clears it).
+  //    Stores TTL record in `demand_signals` and mirrors on vehicle doc.
+  // ============================================================
+  router.post("/demand", authenticate, async (req, res) => {
+    try {
+      const {
+        vehicle_id,
+        route_id,
+        direction = "to",
+        stop_id = null,
+        lat,
+        lon,
+        high = true,
+      } = req.body;
+
+      const driverEmail = req.user?.email;
+      if (!driverEmail) return res.status(401).json({ error: "Invalid driver token" });
+
+      if (!vehicle_id || !route_id || typeof lat !== "number" || typeof lon !== "number") {
+        return res.status(400).json({ error: "vehicle_id, route_id, lat, lon required" });
+      }
+
+      const now = Date.now();
+      const ttlMs = 8 * 60 * 1000; // 8 minutes
+      const signal = {
+        vehicle_id,
+        route_id: String(route_id),
+        direction: direction === "fro" ? "fro" : "to",
+        stop_id: stop_id || null,
+        lat,
+        lon,
+        high: !!high,
+        ts: now,
+        expires_at: now + ttlMs,
+        driverEmail,
+      };
+
+      // Write demand_signals
+      await db.collection("demand_signals").add(signal);
+
+      // Mirror on vehicle doc (so clients without signals read still see it)
+      const vRef = db.collection("vehicles").doc(vehicle_id);
+      await vRef.set(
+        { demand_high: !!high, demand_ts: now, updatedAt: new Date().toISOString() },
+        { merge: true }
+      );
+
+      // Broadcast to WS clients
+      broadcastToAll({ type: "demand_update", data: { vehicle_id, demand_high: !!high, ts: now } });
+
+      res.json({ ok: true });
+    } catch (err) {
+      console.error("Demand signal error:", err);
+      res.status(500).json({ error: "Internal server error" });
+    }
+  });
+
+  // ============================================================
+  // ✅ ACTIVE DEMAND FEED (Public/Lightweight)
+  //    Returns active demand signals for a line+direction (within TTL)
+  // ============================================================
+  router.get("/demand/active", async (req, res) => {
+    try {
+      const { route_id, direction } = req.query;
+      const now = Date.now();
+      const since = now - 10 * 60 * 1000;
+
+      let q = db.collection("demand_signals").where("ts", ">=", since);
+      if (route_id) q = q.where("route_id", "==", String(route_id));
+      if (direction && (direction === "to" || direction === "fro")) {
+        q = q.where("direction", "==", direction);
+      }
+
+      const snap = await q.get();
+      const rows = snap.docs
+        .map((d) => d.data())
+        .filter((s) => s.expires_at > now && s.high);
+
+      res.json(rows);
+    } catch (err) {
+      console.error("Active demand fetch error:", err);
+      res.status(500).json({ error: "Internal server error" });
+    }
+  });
+
+  // ============================================================
   // ✅ TRIP DIRECTION DETECTION (Protected)
-  // Determines whether driver is near TO or FRO end of route
-  // Marks status as "waiting" — trip not auto-started
   // ============================================================
   router.post("/trip/detect-direction", authenticate, async (req, res) => {
     try {
@@ -177,50 +241,33 @@ export default function driverRoutes(db, wss) {
       const driverEmail = req.user?.email;
 
       if (!driverEmail) return res.status(401).json({ error: "Invalid driver token" });
-      if (!vehicleId || !lat || !lng)
+      if (!vehicleId || typeof lat !== "number" || typeof lng !== "number")
         return res.status(400).json({ error: "vehicleId, lat, lng required" });
 
-      // --- Fetch vehicle document ---
       const vRef = db.collection("vehicles").doc(vehicleId);
       const vSnap = await vRef.get();
       if (!vSnap.exists) return res.status(404).json({ error: "Vehicle not found" });
 
       const vehicle = vSnap.data();
-      const routeId = vehicle.currentRoute || vehicle.assignedRouteId || "R1";
+      const routeId = vehicle.currentRoute || vehicle.assignedRouteId;
 
-      // --- Fetch corresponding route ---
+      if (!routeId) return res.status(400).json({ error: "Vehicle has no route assigned" });
+
       const routeSnap = await db.collection("routes").doc(routeId).get();
-      if (!routeSnap.exists)
-        return res.status(404).json({ error: "Route not found" });
+      if (!routeSnap.exists) return res.status(404).json({ error: "Route not found" });
 
       const route = routeSnap.data();
       const toStops = route.directions?.to || [];
-      const froStops = route.directions?.fro || [];
-
-      if (!toStops.length || !froStops.length)
-        return res.status(400).json({ error: "Incomplete route directions" });
-
-      // --- Compute distances to start/end stops ---
       const startStop = toStops[0];
       const endStop = toStops[toStops.length - 1];
+      if (!startStop || !endStop) return res.status(400).json({ error: "Incomplete route directions" });
 
-      const distToStart = haversine(
-        lat,
-        lng,
-        startStop.location.latitude,
-        startStop.location.longitude
-      );
-      const distToEnd = haversine(
-        lat,
-        lng,
-        endStop.location.latitude,
-        endStop.location.longitude
-      );
+      const distToStart = haversine(lat, lng, startStop.location.latitude, startStop.location.longitude);
+      const distToEnd = haversine(lat, lng, endStop.location.latitude, endStop.location.longitude);
 
       const direction = distToStart <= distToEnd ? "to" : "fro";
       const now = new Date();
 
-      // --- Update Firestore (set direction only, not running) ---
       await vRef.set(
         {
           driverEmail,
@@ -234,13 +281,7 @@ export default function driverRoutes(db, wss) {
       );
 
       await db.collection("driver_activity").add({
-        driverEmail,
-        vehicleId,
-        routeId,
-        direction,
-        lat,
-        lng,
-        status: "waiting",
+        driverEmail, vehicleId, routeId, direction, lat, lng, status: "waiting",
         type: "direction_detected",
         createdAt: now.toISOString(),
       });
@@ -264,23 +305,16 @@ export default function driverRoutes(db, wss) {
 
   /** Utility: Haversine Distance (in meters) */
   function haversine(lat1, lon1, lat2, lon2) {
-    const R = 6371e3; // meters
+    const R = 6371e3;
     const φ1 = (lat1 * Math.PI) / 180;
     const φ2 = (lat2 * Math.PI) / 180;
     const Δφ = ((lat2 - lat1) * Math.PI) / 180;
     const Δλ = ((lon2 - lon1) * Math.PI) / 180;
-
     const a =
-      Math.sin(Δφ / 2) * Math.sin(Δφ / 2) +
-      Math.cos(φ1) *
-        Math.cos(φ2) *
-        Math.sin(Δλ / 2) *
-        Math.sin(Δλ / 2);
-    const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-
-    return R * c;
+      Math.sin(Δφ / 2) ** 2 +
+      Math.cos(φ1) * Math.cos(φ2) * Math.sin(Δλ / 2) ** 2;
+    return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
   }
-
 
   return router;
 }

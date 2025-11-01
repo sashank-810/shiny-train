@@ -1,3 +1,4 @@
+// backend/src/routes/route.js
 import { Router } from "express";
 import { authenticate, requireAdmin } from "../middleware/auth.js";
 
@@ -40,9 +41,9 @@ export default function routeRoutes(db) {
   const router = Router();
 
   // ----------------------------------------------------------------------------
-  // PUBLIC: GET routes summary (always return a raw array)
+  // PUBLIC: GET routes summary
   // ----------------------------------------------------------------------------
-  router.get("/", async (req, res) => {
+  router.get("/", async (_req, res) => {
     try {
       const snapshot = await db.collection("routes").get();
       const routes = snapshot.docs.map((doc) => {
@@ -61,7 +62,6 @@ export default function routeRoutes(db) {
           directions: d.directions || {},
         };
       });
-
       res.json(Array.isArray(routes) ? routes : []);
     } catch (err) {
       console.error("❌ Routes fetch error:", err);
@@ -72,7 +72,7 @@ export default function routeRoutes(db) {
   // ----------------------------------------------------------------------------
   // PUBLIC: GET flattened stops
   // ----------------------------------------------------------------------------
-  router.get("/stops/all", async (req, res) => {
+  router.get("/stops/all", async (_req, res) => {
     try {
       const snapshot = await db.collection("routes").get();
       const stops = [];
@@ -113,16 +113,20 @@ export default function routeRoutes(db) {
   });
 
   // ----------------------------------------------------------------------------
-  // PUBLIC: GET drivers by route
+  // PUBLIC: GET drivers by route (+ demand_high)
   // ----------------------------------------------------------------------------
-  router.get("/drivers", async (req, res) => {
+  router.get("/drivers", async (_req, res) => {
     try {
-      const snapshot = await db.collection("vehicles").get();
-      const active = [];
-      snapshot.forEach((doc) => {
+      const now = Date.now();
+      const since = now - 10 * 60 * 1000;
+
+      // Pull vehicles
+      const vSnap = await db.collection("vehicles").get();
+      const vehicles = [];
+      vSnap.forEach((doc) => {
         const v = doc.data();
         if (v.status === "active" || v.location) {
-          active.push({
+          vehicles.push({
             id: doc.id,
             route_id: v.currentRoute ?? "unknown",
             route_name: v.route_name ?? "Unknown",
@@ -136,16 +140,39 @@ export default function routeRoutes(db) {
             updated_at: v.location?.timestamp
               ? new Date(v.location.timestamp).toISOString()
               : new Date().toISOString(),
+            // mirror fields (may be undefined)
+            _mirror_demand_high: v.demand_high || false,
+            _mirror_demand_ts: v.demand_ts || 0,
           });
         }
       });
+
+      // Pull fresh demand_signals
+      const sSnap = await db.collection("demand_signals").where("ts", ">=", since).get();
+      const demandByVehicle = {};
+      sSnap.forEach((d) => {
+        const s = d.data();
+        if (s.expires_at > now && s.high) {
+          demandByVehicle[s.vehicle_id] = true;
+        }
+      });
+
+      // Merge
+      const merged = vehicles.map((v) => {
+        const freshMirror = v._mirror_demand_high && v._mirror_demand_ts > since;
+        const demand_high = !!(demandByVehicle[v.id] || freshMirror);
+        const { _mirror_demand_high, _mirror_demand_ts, ...rest } = v;
+        return { ...rest, demand_high };
+      });
+
       const grouped = {};
-      for (const a of active) {
+      for (const a of merged) {
         const key = `${a.route_id}_${a.direction}`;
         if (!grouped[key]) grouped[key] = [];
         grouped[key].push(a);
       }
-      res.json({ count: active.length, grouped, vehicles: active });
+
+      res.json({ count: merged.length, grouped, vehicles: merged });
     } catch (err) {
       console.error("❌ Drivers fetch error:", err);
       res.status(500).json({ error: "Failed to fetch active drivers" });
@@ -197,7 +224,6 @@ export default function routeRoutes(db) {
   // ============================================================================
   // ADMIN CRUD (protected)
   // ============================================================================
-
   router.post("/", authenticate, requireAdmin, async (req, res) => {
     try {
       const { route_name } = req.body || {};

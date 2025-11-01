@@ -4,8 +4,7 @@ import { Router } from "express";
 export default function vehicleRoutes(db) {
   const router = Router();
 
-  // list all vehicles (admin protected)
-  router.get("/", async (req, res) => {
+  router.get("/", async (_req, res) => {
     try {
       const snap = await db.collection("vehicles").get();
       const vehicles = snap.docs.map(d => ({ id: d.id, ...d.data() }));
@@ -16,7 +15,6 @@ export default function vehicleRoutes(db) {
     }
   });
 
-  // get vehicle by id
   router.get("/:id", async (req, res) => {
     try {
       const id = req.params.id;
@@ -29,7 +27,6 @@ export default function vehicleRoutes(db) {
     }
   });
 
-  // register a new vehicle (admin only)
   router.post("/", async (req, res) => {
     try {
       const { vehicle_id, capacity = 4, plateNo } = req.body;
@@ -48,7 +45,6 @@ export default function vehicleRoutes(db) {
     }
   });
 
-  // update vehicle
   router.put("/:id", async (req, res) => {
     try {
       const id = req.params.id;
@@ -60,7 +56,19 @@ export default function vehicleRoutes(db) {
     }
   });
 
-  // delete vehicle
+  // ✅ PATCH for small edits like capacity/status
+  router.patch("/:id", async (req, res) => {
+    try {
+      const id = req.params.id;
+      const payload = { ...req.body, updatedAt: new Date().toISOString() };
+      await db.collection("vehicles").doc(id).set(payload, { merge: true });
+      res.json({ ok: true });
+    } catch (err) {
+      console.error("Vehicle patch error:", err);
+      res.status(500).json({ error: "Internal server error" });
+    }
+  });
+
   router.delete("/:id", async (req, res) => {
     try {
       await db.collection("vehicles").doc(req.params.id).delete();
