@@ -8,6 +8,7 @@ type Vehicle = {
   status?: string;
   occupancy?: number;
   capacity?: number;
+  demand_high?: boolean;
 };
 
 export default function Vehicles() {
@@ -20,7 +21,7 @@ export default function Vehicles() {
       try {
         setLoading(true);
         setError(null);
-        const list = await fetchVehicles(); // now normalized to array
+        const list = await fetchVehicles();
         setVehicles(Array.isArray(list) ? list : []);
       } catch (err: any) {
         console.error("Failed to fetch vehicles:", err);
@@ -48,6 +49,7 @@ export default function Vehicles() {
                 <th>Status</th>
                 <th>Occupancy</th>
                 <th>Capacity</th>
+                <th>Demand</th>
               </tr>
             </thead>
             <tbody>
@@ -58,11 +60,12 @@ export default function Vehicles() {
                   <td>{v.status ?? "—"}</td>
                   <td>{typeof v.occupancy === "number" ? v.occupancy : "—"}</td>
                   <td>{typeof v.capacity === "number" ? v.capacity : "—"}</td>
+                  <td>{v.demand_high ? "✅" : "—"}</td>
                 </tr>
               ))}
               {!vehicles?.length && !error && (
                 <tr>
-                  <td colSpan={5}>No vehicles found.</td>
+                  <td colSpan={6}>No vehicles found.</td>
                 </tr>
               )}
             </tbody>

@@ -1,12 +1,7 @@
 /**
  * transvahan-user/src/api/ws.ts
- * FINAL DEFENSIVE ROLE-STRICT VERSION ✅
- * - Prevents reconnect storms
- * - Authenticates using JWT
- * - Filters alerts based on role
- * - Normalizes messages from backend
+ * Adds pass-through for demand_update ✅
  */
-
 import NetInfo from "@react-native-community/netinfo";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 
@@ -27,17 +22,8 @@ async function detectRole(): Promise<"user" | "driver" | "admin"> {
     if (userJson) {
       const user = JSON.parse(userJson);
       const raw = (
-        user?.role ||
-        user?.type ||
-        user?.roleName ||
-        user?.userRole ||
-        user?.category ||
-        ""
-      )
-        .toString()
-        .toLowerCase()
-        .trim();
-
+        user?.role || user?.type || user?.roleName || user?.userRole || user?.category || ""
+      ).toString().toLowerCase().trim();
       if (["driver", "drivers"].includes(raw)) return "driver";
       if (["admin", "admins"].includes(raw)) return "admin";
       return "user";
@@ -58,14 +44,7 @@ async function getAuthToken(): Promise<string | null> {
     const userJson = await AsyncStorage.getItem("auth_user");
     if (userJson) {
       const user = JSON.parse(userJson);
-      return (
-        user?.token ||
-        user?.authToken ||
-        user?.accessToken ||
-        user?.jwt ||
-        user?.idToken ||
-        null
-      );
+      return user?.token || user?.authToken || user?.accessToken || user?.jwt || user?.idToken || null;
     }
     return null;
   } catch {
@@ -80,6 +59,7 @@ function normalizeAndFilterMessage(msg: any, role: "user" | "driver" | "admin") 
   if (type === "alert" || type === "alert_created") type = "alert_created";
   if (type === "alert_resolved") type = "alert_resolved";
   if (type === "alert_deleted") type = "alert_deleted";
+  if (type === "demand_update") type = "demand_update"; // ✅
 
   const payload = msg?.data ?? msg;
   const audience = (msg?.audience ?? payload?.target ?? "all").toString().toLowerCase();
@@ -102,65 +82,43 @@ export async function wsConnect(onMessage: (data: any) => void) {
   const token = await getAuthToken();
   const wsUrl = DEFAULT_API.replace(/^http/, "ws") + `/ws?role=${encodeURIComponent(role)}`;
 
-  console.log("🌐 WS URL Built:", wsUrl);
-
   const messageQueue: string[] = [];
 
   function sendSafe(obj: any) {
     const msg = JSON.stringify(obj);
-    if (currentWs && currentWs.readyState === WebSocket.OPEN) {
-      currentWs.send(msg);
-      console.log("📨 Sent:", msg);
-    } else {
-      console.log("⌛ Queued:", msg);
-      messageQueue.push(msg);
-    }
+    if (currentWs && currentWs.readyState === WebSocket.OPEN) currentWs.send(msg);
+    else messageQueue.push(msg);
   }
-
   function flushQueue() {
     if (currentWs && currentWs.readyState === WebSocket.OPEN) {
       while (messageQueue.length > 0) {
         const msg = messageQueue.shift();
-        if (msg) {
-          currentWs.send(msg);
-          console.log("📤 Flushed:", msg);
-        }
+        if (msg) currentWs.send(msg);
       }
     }
   }
 
   function connect() {
-    if (isConnecting) {
-      console.log("⏳ Connect already in progress — skipping new attempt");
-      return;
-    }
-
+    if (isConnecting) return;
     if (currentWs) {
       if (currentWs.readyState === WebSocket.OPEN) {
-        console.log("ℹ️ Existing WS already OPEN — reusing it");
         sendSafe({ type: "auth", token });
         setTimeout(flushQueue, 250);
         return;
       }
-      if (currentWs.readyState === WebSocket.CONNECTING) {
-        console.log("ℹ️ Existing WS CONNECTING — will wait for it");
-        return;
-      }
+      if (currentWs.readyState === WebSocket.CONNECTING) return;
     }
 
     isConnecting = true;
 
     try {
       currentWs = new WebSocket(wsUrl);
-      console.log("🧩 Creating new WebSocket connection...");
-    } catch (err) {
-      console.warn("❌ WS init failed:", err);
+    } catch {
       isConnecting = false;
       return;
     }
 
     currentWs.onopen = () => {
-      console.log(`✅ WS connected (role=${role})`);
       isConnecting = false;
       sendSafe({ type: "auth", token });
       setTimeout(flushQueue, 250);
@@ -171,22 +129,12 @@ export async function wsConnect(onMessage: (data: any) => void) {
         const raw = JSON.parse(ev.data);
         const normalized = normalizeAndFilterMessage(raw, role);
         if (!normalized) return;
-        onMessage({
-          type: normalized.type,
-          data: normalized.data,
-          audience: normalized.audience,
-        });
-      } catch (err) {
-        console.warn("⚠️ WS parse error:", err);
-      }
+        onMessage({ type: normalized.type, data: normalized.data, audience: normalized.audience });
+      } catch {}
     };
 
-    currentWs.onerror = (err) => {
-      console.warn("⚠️ WS error:", err);
-    };
-
-    currentWs.onclose = (evt) => {
-      console.warn(`❌ WS closed (${evt?.code ?? "unknown"})`);
+    currentWs.onerror = () => {};
+    currentWs.onclose = () => {
       isConnecting = false;
       if (reconnectTimer) clearTimeout(reconnectTimer);
       reconnectTimer = setTimeout(connect, WS_RETRY_INTERVAL);
@@ -197,19 +145,13 @@ export async function wsConnect(onMessage: (data: any) => void) {
 
   const netInfoSubscription = NetInfo.addEventListener((s) => {
     if (s.isConnected) {
-      console.log("🌍 Network reconnected → reconnecting WS");
       if (reconnectTimer) clearTimeout(reconnectTimer);
       reconnectTimer = setTimeout(connect, 1000);
     }
   });
 
   return () => {
-    console.log("🔌 Closing WS manually");
-    try {
-      currentWs?.close();
-    } catch {}
-    if (typeof netInfoSubscription === "function") netInfoSubscription();
-    else if (netInfoSubscription && typeof netInfoSubscription.remove === "function")
-      netInfoSubscription.remove();
+    try { currentWs?.close(); } catch {}
+    if ((netInfoSubscription as any)?.remove) (netInfoSubscription as any).remove();
   };
 }

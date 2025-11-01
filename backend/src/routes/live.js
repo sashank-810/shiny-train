@@ -9,19 +9,24 @@ export default function liveRoutes(db, wss) {
     try {
       const { routeId } = req.params;
       const snap = await db.collection("vehicles").where("currentRoute", "==", routeId).get();
+      const now = Date.now();
+      const TTL = 8 * 60 * 1000;
+
       const vehicles = snap.docs.map(doc => {
         const v = doc.data();
+        const demandActive = !!v.demand_high && v.demand_ts && (now - Number(v.demand_ts)) < TTL;
         return {
           id: doc.id,
           route_id: routeId,
           plateNo: v.plateNo || doc.id,
-          status: v.status || "idle",        // "running" | "idle"
+          status: v.status || "idle",
           direction: v.direction || "to",
           location: v.location || { lat: 0, lng: 0 },
           occupancy: v.occupancy ?? 0,
           capacity: v.capacity ?? 12,
           updated_at: v.location?.timestamp || null,
           driver: v.driver_name || v.driver_id || "Unassigned",
+          demand_high: demandActive, // ✅
         };
       });
       res.json(vehicles);

@@ -1,0 +1,194 @@
+.
+├── admin-portal
+│   ├── index.html
+│   ├── package-lock.json
+│   ├── package.json
+│   ├── src
+│   │   ├── App.tsx
+│   │   ├── components
+│   │   │   ├── RouteMapEditor.tsx
+│   │   │   ├── sidebar.tsx
+│   │   │   ├── topbar.tsx
+│   │   │   └── VehicleLayer.tsx
+│   │   ├── context
+│   │   │   └── AuthContext.tsx
+│   │   ├── index.tsx
+│   │   ├── routes
+│   │   │   ├── AdminLogin.tsx
+│   │   │   ├── Dashboard.tsx
+│   │   │   ├── Drivers.tsx
+│   │   │   ├── Notifications.tsx
+│   │   │   ├── Reports.tsx
+│   │   │   ├── RoutesEditor.tsx
+│   │   │   ├── Users.tsx
+│   │   │   └── Vehicles.tsx
+│   │   ├── services
+│   │   │   ├── admin.ts
+│   │   │   ├── api.ts
+│   │   │   ├── live.ts
+│   │   │   └── routes.ts
+│   │   ├── styles
+│   │   │   ├── dashboard.css
+│   │   │   └── route-editor.css
+│   │   └── vite-env.d.ts
+│   ├── tsconfig.json
+│   ├── tsconfig.node.json
+│   └── vite.config.ts
+├── backend
+│   ├── create-ethereal.js
+│   ├── fir-transvahan-firebase-adminsdk-fbsvc-e54849a5ca.json
+│   ├── firestore-debug.log
+│   ├── midterm-transvahan-firebase-adminsdk-fbsvc-f78f96cb89.json
+│   ├── package-lock.json
+│   ├── package.json
+│   ├── seedAdmin.js
+│   ├── seedRoutes.js
+│   ├── src
+│   │   ├── controllers
+│   │   │   └── admincontroller.js
+│   │   ├── index.js
+│   │   ├── middleware
+│   │   │   └── auth.js
+│   │   ├── routes
+│   │   │   ├── admin.js
+│   │   │   ├── alerts.js
+│   │   │   ├── auth.js
+│   │   │   ├── driver.js
+│   │   │   ├── feedback.js
+│   │   │   ├── live.js
+│   │   │   ├── notifications.js
+│   │   │   ├── planner.js
+│   │   │   ├── reports.js
+│   │   │   ├── route.js
+│   │   │   ├── stops.js
+│   │   │   └── vehicle.js
+│   │   ├── server.js
+│   │   ├── services
+│   │   │   ├── etaService.js
+│   │   │   ├── mailer.js
+│   │   │   └── optService.js
+│   │   └── utils
+│   │       ├── geo.js
+│   │       └── mailer.js
+│   └── updated_routes2.json
+├── db
+│   ├── firestore_schema.yaml
+│   ├── rtdb_schema.json
+│   ├── scripts
+│   │   ├── seed_firestore.js
+│   │   └── seed_rtdb.js
+│   └── seed
+│       ├── conc_users.json
+│       ├── drivers.json
+│       ├── gps_points.json
+│       ├── routes.json
+│       ├── seat_status.json
+│       ├── users.json
+│       └── vehicles.json
+├── docs
+│   ├── arch.md
+│   ├── modules.md
+│   ├── prd.md
+│   └── proposal-slides
+├── eta-service
+│   ├── app.py
+│   ├── Dockerfile
+│   └── requirements.txt
+├── exroutes.json
+├── firebase.json
+├── firestore-debug.log
+├── firestore.rules
+├── output.txt
+├── package-lock.json
+├── package.json
+├── readme.md
+├── transvahan-eta
+│   ├── configs
+│   │   ├── features.yaml
+│   │   └── train.yaml
+│   ├── data
+│   │   └── readme.md
+│   ├── scripts
+│   │   ├── export_onnx.sh
+│   │   ├── prepare_training_data.py
+│   │   └── run_train.sh
+│   └── src
+│       ├── featurizer
+│       │   ├── __init__.py
+│       │   ├── bucketizers.py
+│       │   ├── build_feature_spec.py
+│       │   └── geohash_hashing.py
+│       ├── model
+│       │   ├── deepr_eta.py
+│       │   ├── export.py
+│       │   └── loss.py
+│       └── train
+│           ├── dataset.py
+│           ├── main.py
+│           ├── metrics.py
+│           └── trainer.py
+└── transvahan-user
+    ├── app.config.ts
+    ├── App.tsx
+    ├── babel.config.js
+    ├── package-lock.json
+    ├── package.json
+    ├── src
+    │   ├── api
+    │   │   ├── alerts-utils.ts
+    │   │   ├── client.ts
+    │   │   ├── endpoints.ts
+    │   │   ├── mockServer.ts
+    │   │   ├── types.ts
+    │   │   └── ws.ts
+    │   ├── App.tsx
+    │   ├── assets
+    │   │   └── transvahan_logo.png
+    │   ├── auth
+    │   │   ├── authContext.tsx
+    │   │   └── authService.ts
+    │   ├── components
+    │   │   ├── ErrorState.tsx
+    │   │   ├── Loading.tsx
+    │   │   ├── MapShuttleMarker.tsx
+    │   │   ├── OccupancyBadge.tsx
+    │   │   └── ShuttleCard.tsx
+    │   ├── hooks
+    │   │   └── useAlerts.ts
+    │   ├── navigation
+    │   │   └── index.tsx
+    │   ├── screens
+    │   │   ├── AuthPortal.tsx
+    │   │   ├── DriverAlertsTab.tsx
+    │   │   ├── DriverDashboard.tsx
+    │   │   ├── DriverDashboardTab.tsx
+    │   │   ├── DriverLogin.tsx
+    │   │   ├── DriverLoginScreen.tsx
+    │   │   ├── DriverMapTab.tsx
+    │   │   ├── DriverOccupancyTab.tsx
+    │   │   ├── FeedbackScreen.tsx
+    │   │   ├── HomeTabs.tsx
+    │   │   ├── LoginScreen.tsx
+    │   │   ├── MapTab.tsx
+    │   │   ├── PlannerTab.tsx
+    │   │   ├── RoleSelect.tsx
+    │   │   ├── RouteDetailScreen.tsx
+    │   │   ├── RouteMapScreen.tsx
+    │   │   ├── RouteSelectorTab.tsx
+    │   │   ├── ScheduleTab.tsx
+    │   │   ├── SettingsScreen.tsx
+    │   │   ├── ShuttleListScreen.tsx
+    │   │   ├── SignupScreen.tsx
+    │   │   ├── UserAlertsTab.tsx
+    │   │   └── VerifyOTPScreen.tsx
+    │   ├── theme
+    │   │   └── colors.ts
+    │   ├── types
+    │   │   └── index.ts
+    │   └── utils
+    │       ├── haversine.ts
+    │       ├── role.ts
+    │       └── time.ts
+    └── tsconfig.json
+
+45 directories, 174 files

@@ -64,8 +64,6 @@ initFirebase();
 const db = admin.firestore();
 
 // ----------------------------------------------------------------------------
-// Express + CORS for ngrok
-// ----------------------------------------------------------------------------
 const app = express();
 
 const corsOptions = {
@@ -89,8 +87,8 @@ app.use(express.json({ limit: "1mb" }));
 // Public/Protected routers that don't need wss
 app.use("/auth", authRoutes(db));
 app.use("/vehicle", authenticate, vehicleRoutes(db));
-app.use("/routes", routeRoutes(db));      // read public; write guarded inside
-app.use("/stops", routeRoutes(db));       // legacy fallback
+app.use("/routes", routeRoutes(db));
+app.use("/stops", routeRoutes(db)); // legacy fallback
 app.use("/feedback", authenticate, feedbackRoutes(db));
 app.use("/admin", authenticate, adminRoutes(db));
 
@@ -106,7 +104,6 @@ const server = app.listen(PORT, () =>
 
 const wss = new WebSocketServer({ noServer: true });
 
-// Upgrade handler: capture role from path/query if present (fallback)
 server.on("upgrade", (req, socket, head) => {
   try {
     const url = req.url || "";
@@ -125,7 +122,7 @@ server.on("upgrade", (req, socket, head) => {
       : "";
 
     const candidate = rawRole || headerRaw || "";
-    req.roleParam = ["user", "driver"].includes(candidate) ? candidate : "user";
+    req.roleParam = ["user", "driver", "admin"].includes(candidate) ? candidate : "user";
   } catch {
     req.roleParam = "user";
   }
@@ -135,7 +132,6 @@ server.on("upgrade", (req, socket, head) => {
   });
 });
 
-// WebSocket loop
 wss.on("connection", (ws, req) => {
   let roleGuess = req.roleParam || "user";
   const clientIp = req.headers["x-forwarded-for"]?.split(",")[0] || req.socket.remoteAddress || "unknown";
@@ -143,6 +139,9 @@ wss.on("connection", (ws, req) => {
   let broadcastInterval = null;
   let authTimer = null;
   let authenticated = false;
+
+  // TTL for demand signals mirrored to vehicle doc
+  const DEMAND_TTL_MS = 8 * 60 * 1000;
 
   const startBroadcast = () => {
     if (broadcastInterval) return;
@@ -156,11 +155,18 @@ wss.on("connection", (ws, req) => {
     broadcastInterval = setInterval(async () => {
       try {
         const snapshot = await db.collection("vehicles").get();
+        const now = Date.now();
+
         snapshot.forEach((doc) => {
           const v = doc.data();
+
+          // Compute demand flag with TTL
+          const demandTs = Number(v.demand_ts || 0);
+          const demandActive = !!v.demand_high && demandTs && (now - demandTs) < DEMAND_TTL_MS;
+
           const shaped = {
             id: doc.id,
-            vehicle_id: v.plateNo ?? doc.id,
+            vehicle_id: v.plateNo ?? v.vehicle_id ?? doc.id,
             route_id: v.currentRoute ?? "unknown",
             direction: v.direction ?? "to",
             lat: v.location?.lat ?? 0,
@@ -172,8 +178,9 @@ wss.on("connection", (ws, req) => {
             updated_at: v.location?.timestamp
               ? new Date(v.location.timestamp).toISOString()
               : new Date().toISOString(),
-            demand_high: !!v.demand_high,
+            demand_high: demandActive, // ✅ TTL-aware
           };
+
           if (ws.readyState === ws.OPEN) {
             ws.send(JSON.stringify({ type: "vehicle", data: shaped }));
           }
