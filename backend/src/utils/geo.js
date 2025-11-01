@@ -1,6 +1,3 @@
-// backend/src/utils/geo.js
-// ✅ Utility for geospatial distance and nearby-stop logic
-
 import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
@@ -8,7 +5,6 @@ import { fileURLToPath } from "url";
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-// Load the JSON with all routes
 const ROUTE_FILE = path.resolve(__dirname, "../../updated_routes2.json");
 let ROUTE_DATA = null;
 
@@ -20,11 +16,8 @@ try {
   ROUTE_DATA = { routes: [] };
 }
 
-// -------------------------------------------
-// Haversine formula — returns distance in meters
-// -------------------------------------------
 export function haversine(lat1, lon1, lat2, lon2) {
-  const R = 6371000; // meters
+  const R = 6371000;
   const dLat = ((lat2 - lat1) * Math.PI) / 180;
   const dLon = ((lon2 - lon1) * Math.PI) / 180;
   const a =
@@ -35,9 +28,6 @@ export function haversine(lat1, lon1, lat2, lon2) {
   return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 }
 
-// -------------------------------------------
-// Flatten stops from all routes (with route info)
-// -------------------------------------------
 export function getAllStops() {
   const stops = [];
   for (const route of ROUTE_DATA.routes || []) {
@@ -56,9 +46,6 @@ export function getAllStops() {
   return stops;
 }
 
-// -------------------------------------------
-// Get nearby stops within given radius (m)
-// -------------------------------------------
 export function findNearbyStops(lat, lon, radius = 100) {
   const all = getAllStops();
   return all
@@ -70,13 +57,9 @@ export function findNearbyStops(lat, lon, radius = 100) {
     .sort((a, b) => a.distance - b.distance);
 }
 
-// -------------------------------------------
-// Simple route plan: find route connection chain
-// -------------------------------------------
 export function planCampusRoute(originLat, originLon, destLat, destLon) {
   const all = getAllStops();
 
-  // 1️⃣ find nearest stops to origin & destination
   const nearestOrigin = all.reduce((min, s) => {
     const d = haversine(originLat, originLon, s.lat, s.lon);
     return !min || d < min.dist ? { stop: s, dist: d } : min;
@@ -89,7 +72,6 @@ export function planCampusRoute(originLat, originLon, destLat, destLon) {
 
   if (!nearestOrigin || !nearestDest) return null;
 
-  // 2️⃣ If same route → direct
   if (nearestOrigin.stop.route_id === nearestDest.stop.route_id) {
     return {
       steps: [
@@ -106,7 +88,6 @@ export function planCampusRoute(originLat, originLon, destLat, destLon) {
     };
   }
 
-  // 3️⃣ Otherwise, find a transfer stop common between the two routes
   const routeA = all.filter((s) => s.route_id === nearestOrigin.stop.route_id);
   const routeB = all.filter((s) => s.route_id === nearestDest.stop.route_id);
 
@@ -146,5 +127,5 @@ export function planCampusRoute(originLat, originLon, destLat, destLon) {
     };
   }
 
-  return null; // no possible connection
+  return null;
 }

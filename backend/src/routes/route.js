@@ -18,31 +18,29 @@ function normalizeDirections(directions = {}) {
         longitude: Number(s.location?.longitude ?? s.lng ?? s.lon ?? 0),
       },
       sequence: Number.isFinite(s.sequence) ? Number(s.sequence) : i,
-      // copy through any extra fields to preserve metadata like estimated_arrival_time
       ...Object.fromEntries(
-        Object.entries(s || {}).filter(([k]) => !["stop_id","id","stop_name","name","location","lat","lon","lng","sequence"].includes(k))
+        Object.entries(s || {}).filter(([k]) =>
+          !["stop_id","id","stop_name","name","location","lat","lon","lng","sequence"].includes(k)
+        )
       ),
     }));
 
   const toN = norm(to);
   let froN = norm(fro);
 
-  // ✅ If fro not provided, auto-reverse 'to'
   if (!fro.length) {
     froN = [...toN].reverse().map((s, i) => ({ ...s, sequence: i }));
   } else {
-    // make sure sequences are consistent if fro was provided
     froN = froN.map((s, i) => ({ ...s, sequence: Number.isFinite(s.sequence) ? Number(s.sequence) : i }));
   }
   return { to: toN, fro: froN };
 }
 
-
 export default function routeRoutes(db) {
   const router = Router();
 
   // ----------------------------------------------------------------------------
-  // PUBLIC: GET routes summary
+  // PUBLIC: GET routes summary (always return a raw array)
   // ----------------------------------------------------------------------------
   router.get("/", async (req, res) => {
     try {
@@ -59,14 +57,12 @@ export default function routeRoutes(db) {
           to_count: toStops.length,
           fro_count: froStops.length,
           start: toStops[0]?.stop_name || d.start?.name || "Unknown",
-          end:
-            (toStops[toStops.length - 1]?.stop_name) ||
-            d.end?.name ||
-            "Unknown",
+          end: (toStops[toStops.length - 1]?.stop_name) || d.end?.name || "Unknown",
           directions: d.directions || {},
         };
       });
-      res.json(routes);
+
+      res.json(Array.isArray(routes) ? routes : []);
     } catch (err) {
       console.error("❌ Routes fetch error:", err);
       res.status(500).json({ error: "Failed to fetch routes" });
@@ -87,8 +83,7 @@ export default function routeRoutes(db) {
         if (d.directions?.to) {
           d.directions.to.forEach((s, idx) => {
             stops.push({
-              route_id,
-              route_name,
+              route_id, route_name,
               stop_name: s.stop_name,
               lat: s.location?.latitude,
               lon: s.location?.longitude,
@@ -100,8 +95,7 @@ export default function routeRoutes(db) {
         if (d.directions?.fro) {
           d.directions.fro.forEach((s, idx) => {
             stops.push({
-              route_id,
-              route_name,
+              route_id, route_name,
               stop_name: s.stop_name,
               lat: s.location?.latitude,
               lon: s.location?.longitude,
@@ -204,7 +198,6 @@ export default function routeRoutes(db) {
   // ADMIN CRUD (protected)
   // ============================================================================
 
-  // Create a route (line)
   router.post("/", authenticate, requireAdmin, async (req, res) => {
     try {
       const { route_name } = req.body || {};
@@ -223,7 +216,6 @@ export default function routeRoutes(db) {
     }
   });
 
-  // Update route (name + full directions payload)
   router.put("/:id", authenticate, requireAdmin, async (req, res) => {
     try {
       const { id } = req.params;
@@ -231,7 +223,6 @@ export default function routeRoutes(db) {
       const payload = {};
       if (route_name) payload["route_name"] = String(route_name).trim();
       if (directions) payload["directions"] = normalizeDirections(directions);
-
       await db.collection("routes").doc(id).set(payload, { merge: true });
       res.json({ ok: true });
     } catch (err) {
@@ -240,7 +231,6 @@ export default function routeRoutes(db) {
     }
   });
 
-  // Delete route
   router.delete("/:id", authenticate, requireAdmin, async (req, res) => {
     try {
       const { id } = req.params;
@@ -252,9 +242,6 @@ export default function routeRoutes(db) {
     }
   });
 
-  // OPTIONAL granular endpoints (if you ever want per-stop edits server-side)
-
-  // Add a stop
   router.post("/:id/stops", authenticate, requireAdmin, async (req, res) => {
     try {
       const { id } = req.params;
@@ -281,7 +268,6 @@ export default function routeRoutes(db) {
     }
   });
 
-  // Update a stop
   router.put("/:id/stops/:stopId", authenticate, requireAdmin, async (req, res) => {
     try {
       const { id, stopId } = req.params;
@@ -303,7 +289,6 @@ export default function routeRoutes(db) {
       }
       dirs[direction][idx] = next;
 
-      // re-order if sequence provided
       if (Number.isFinite(sequence)) {
         const arr = dirs[direction];
         const [moved] = arr.splice(idx, 1);
@@ -320,7 +305,6 @@ export default function routeRoutes(db) {
     }
   });
 
-  // Delete a stop
   router.delete("/:id/stops/:stopId", authenticate, requireAdmin, async (req, res) => {
     try {
       const { id, stopId } = req.params;

@@ -3,18 +3,24 @@ import axios from "axios";
 // ==========================================================
 // 🌐 BASE API CONFIG
 // ==========================================================
+// Use your ngrok https URL or backend URL.
+// Example below keeps your ngrok; change if needed.
 const API = import.meta.env.VITE_API_BASE || "https://derick-unmentionable-overdistantly.ngrok-free.dev";
 
 const api = axios.create({
   baseURL: API,
-  headers: { "Content-Type": "application/json" },
+  // Send the special header so ngrok doesn't block preflight,
+  // and so backend sees the same header and echoes it for CORS.
+  headers: {
+    "Content-Type": "application/json",
+    "ngrok-skip-browser-warning": "true",
+  },
+  withCredentials: false,
 });
 
 // ==========================================================
 // 🔐 AUTH TOKEN HANDLING
 // ==========================================================
-
-// ✅ Legacy-compatible token setter (used by Drivers.tsx and others)
 export function setAuthToken(token?: string) {
   if (token) {
     localStorage.setItem("admin_token", token);
@@ -25,7 +31,6 @@ export function setAuthToken(token?: string) {
   }
 }
 
-// ✅ Auto-attach token from localStorage or sessionStorage
 api.interceptors.request.use((config) => {
   const token =
     localStorage.getItem("admin_token") ||
@@ -34,6 +39,8 @@ api.interceptors.request.use((config) => {
     config.headers = config.headers || {};
     config.headers.Authorization = `Bearer ${token}`;
   }
+  // Ensure the ngrok header is *always* present:
+  (config.headers as any)["ngrok-skip-browser-warning"] = "true";
   return config;
 });
 
@@ -46,7 +53,6 @@ export const adminLogin = (payload: { email: string; password: string }) =>
 // ==========================================================
 // 🧑‍✈️ DRIVERS
 // ==========================================================
-// 🔧 Always normalize to an array so UI never crashes on .map()
 export const fetchDrivers = async (): Promise<Array<{id:string; name?:string; email?:string}>> => {
   const res = await api.get("/admin/drivers");
   const raw = res.data;
@@ -74,7 +80,6 @@ export const deleteDriver = (id: string) => api.delete(`/admin/drivers/${id}`);
 // ==========================================================
 // 🚍 VEHICLES
 // ==========================================================
-// Always normalize to an array so UI never crashes on .map()
 export const fetchVehicles = async (): Promise<Array<any>> => {
   const res = await api.get("/vehicle");
   const raw = res.data;
@@ -86,7 +91,6 @@ export const fetchVehicles = async (): Promise<Array<any>> => {
   return [];
 };
 
-
 // ==========================================================
 // 📊 REPORTS
 // ==========================================================
@@ -95,7 +99,6 @@ export const fetchReports = () => api.get("/admin/analytics");
 // ==========================================================
 // 👤 USERS
 // ==========================================================
-// Always normalize to an array so UI never crashes on .map()
 export const fetchUsers = async (): Promise<Array<any>> => {
   const res = await api.get("/auth/users");
   const raw = res.data;
@@ -107,13 +110,10 @@ export const fetchUsers = async (): Promise<Array<any>> => {
   return [];
 };
 
-
 // ==========================================================
 // 🔔 NOTIFICATIONS / ALERTS
 // ==========================================================
 export const fetchNotifications = () => api.get("/alerts");
-
-// ✅ Create new alert
 export const createAlert = (payload: {
   message: string;
   route_id?: string;
@@ -121,14 +121,7 @@ export const createAlert = (payload: {
   type?: string;
   target?: "users" | "drivers" | "all";
 }) => api.post("/alerts", payload);
-
-// ✅ Delete alert
 export const deleteAlert = (id: string) => api.delete(`/alerts/${id}`);
-
-// ✅ Resolve alert
 export const resolveAlert = (id: string) => api.patch(`/alerts/${id}/resolve`);
 
-// ==========================================================
-// 🧩 DEFAULT EXPORT (optional for convenience)
-// ==========================================================
 export default api;

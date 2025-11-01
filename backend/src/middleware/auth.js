@@ -1,11 +1,6 @@
 import jwt from "jsonwebtoken";
 import admin from "firebase-admin";
 
-/**
- * Middleware to authenticate protected routes.
- * Handles JWT from Authorization header (Bearer <token>)
- * Attaches `req.user = { id, email, role }`
- */
 export function authenticate(req, res, next) {
   try {
     const authHeader = req.headers.authorization || req.headers.Authorization;

@@ -1,15 +1,55 @@
-import React, { useMemo, useRef, useState } from "react";
-import { MapContainer, TileLayer, Marker, Polyline, useMap, useMapEvents } from "react-leaflet";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import {
+  MapContainer,
+  TileLayer,
+  Marker,
+  Polyline,
+  Popup,
+  useMap,
+  useMapEvents,
+} from "react-leaflet";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
-import { geocodeName } from "../services/routes";
 
-// Fix Leaflet default icons for Vite
-import marker2x from "leaflet/dist/images/marker-icon-2x.png";
-import marker from "leaflet/dist/images/marker-icon.png";
-import shadow from "leaflet/dist/images/marker-shadow.png";
-L.Icon.Default.mergeOptions({ iconRetinaUrl: marker2x, iconUrl: marker, shadowUrl: shadow });
+// ---------- Inline SVG icons (no asset paths; fixes 'Mark' text issue) ----------
+const stopSvg =
+  'data:image/svg+xml;utf8,' +
+  encodeURIComponent(
+    `<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 48 48">
+      <defs>
+        <linearGradient id="g" x1="0" x2="0" y1="0" y2="1">
+          <stop stop-color="#2563eb" offset="0"/>
+          <stop stop-color="#1d4ed8" offset="1"/>
+        </linearGradient>
+      </defs>
+      <path d="M24 2C14 2 6 10 6 20c0 12 16 26 17.4 27.2.3.2.9.2 1.2 0C26 46 42 32 42 20 42 10 34 2 24 2z" fill="url(#g)"/>
+      <circle cx="24" cy="20" r="7" fill="#fff"/>
+    </svg>`
+  );
 
+const tempPinSvg =
+  'data:image/svg+xml;utf8,' +
+  encodeURIComponent(
+    `<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 48 48">
+      <path d="M24 2C14 2 6 10 6 20c0 12 16 26 17.4 27.2.3.2.9.2 1.2 0C26 46 42 32 42 20 42 10 34 2 24 2z" fill="#ef4444"/>
+      <circle cx="24" cy="20" r="7" fill="#fff"/>
+    </svg>`
+  );
+
+const vehicleSvg =
+  'data:image/svg+xml;utf8,' +
+  encodeURIComponent(
+    `<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 48 48">
+      <path d="M8 34c0-6 4-18 4-18 1-3 4-6 7-6h10c3 0 6 3 7 6 0 0 4 12 4 18v4c0 1-1 2-2 2h-2a3 3 0 0 1-6 0H18a3 3 0 0 1-6 0h-2c-1 0-2-1-2-2v-4Z" fill="#16a34a"/>
+      <circle cx="16" cy="38" r="3" fill="#fff"/><circle cx="32" cy="38" r="3" fill="#fff"/>
+    </svg>`
+  );
+
+const stopIcon = L.icon({ iconUrl: stopSvg, iconSize: [32, 32], iconAnchor: [16, 30] });
+const tempIcon = L.icon({ iconUrl: tempPinSvg, iconSize: [32, 32], iconAnchor: [16, 30] });
+const vehicleIcon = L.icon({ iconUrl: vehicleSvg, iconSize: [34, 34], iconAnchor: [17, 28] });
+
+// ---------- Types ----------
 type Stop = {
   stop_id?: string;
   stop_name: string;
@@ -26,81 +66,129 @@ type OverlayRoute = {
   fro: Stop[];
 };
 
+type Vehicle = {
+  id: string;
+  route_id: string;
+  direction: "to" | "fro";
+  lat: number;
+  lon: number;
+  status?: string;
+  occupancy?: number;
+  capacity?: number;
+};
+
+// ---------- Small map controller hook ----------
 function useMapController() {
   const map = useMap();
   return {
     fly(lat: number, lon: number, zoom = 16) {
-      map.flyTo([lat, lon], zoom, { duration: 0.6 });
+      map.flyTo([lat, lon], zoom, { duration: 0.5 });
     },
     fitBounds(latlngs: [number, number][]) {
       if (!latlngs.length) return;
       const b = L.latLngBounds(latlngs as any);
-      map.fitBounds(b.pad(0.1));
+      map.fitBounds(b.pad(0.12));
     },
   };
 }
 
 export default function RouteMapEditor(props: {
+  // editable route
   stops: Stop[];
-  overlays?: OverlayRoute[];     // other routes to show (fainter)
-  primaryColor?: string;         // color for the current route line
+  primaryColor?: string;
+
+  // other route polylines (faint)
+  overlays?: OverlayRoute[];
+
+  // live vehicles for selected line & direction
+  vehicles?: Vehicle[];
+
+  // map interactions
   onMapClick(lat: number, lon: number): void;
-  onMarkerMove(stop_id: string, lat: number, lon: number): void;
+  onMarkerMove?(stop_id: string, lat: number, lon: number): void; // kept for compatibility (not used)
   onRenameStop(stop_id: string): void;
   onDeleteStop(stop_id: string): void;
+
   loading?: boolean;
 }) {
-  const { stops, overlays = [], primaryColor = "#2563eb", onMapClick, onMarkerMove, onRenameStop, onDeleteStop, loading } = props;
+  const {
+    stops,
+    overlays = [],
+    vehicles = [],
+    primaryColor = "#2563eb",
+    onMapClick,
+    onRenameStop,
+    onDeleteStop,
+    loading,
+  } = props;
 
+  // ----- Compute sensible center -----
   const center = useMemo<[number, number]>(() => {
     if (stops.length) return [stops[0].location.latitude, stops[0].location.longitude];
-    // fallback: try first overlay
     const ov = overlays.find((o) => o.to.length);
     if (ov) return [ov.to[0].location.latitude, ov.to[0].location.longitude];
-    return [12.9716, 77.5946];
+    return [12.9716, 77.5946]; // Bengaluru fallback
   }, [stops, overlays]);
 
-  const ClickHandler = () => {
+  // ----- Fit on stops change -----
+  const FitOnStops: React.FC = () => {
+    const ctl = useMapController();
+    useEffect(() => {
+      const latlngs = stops.map((s) => [s.location.latitude, s.location.longitude]) as [number, number][];
+      if (latlngs.length >= 2) ctl.fitBounds(latlngs);
+    }, [stops]);
+    return null;
+  };
+
+  // ----- Click to add: show temp marker with confirm -----
+  const [temp, setTemp] = useState<{ lat: number; lon: number } | null>(null);
+
+  const ClickCatcher = () => {
     useMapEvents({
       click(e) {
-        onMapClick(e.latlng.lat, e.latlng.lng);
+        setTemp({ lat: e.latlng.lat, lon: e.latlng.lng });
       },
     });
     return null;
   };
 
-  // --- Search by place/name (Nominatim) ---
-  const [q, setQ] = useState("");
-  const [results, setResults] = useState<{ display: string; lat: number; lon: number }[]>([]);
-  const [busy, setBusy] = useState(false);
-  const controllerRef = useRef<{ fly: Function; fitBounds: Function } | null>(null);
+  // ----- Search by name → center and drop temp marker -----
+  const controllerRef = useRef<ReturnType<typeof useMapController> | null>(null);
   const Controller = () => {
-    const c = useMapController();
-    controllerRef.current = c as any;
+    controllerRef.current = useMapController() as any;
     return null;
   };
+
+  const [q, setQ] = useState("");
+  const [searchBusy, setSearchBusy] = useState(false);
   const doSearch = async (e: React.FormEvent) => {
     e.preventDefault();
     const query = q.trim();
-    if (!query) return setResults([]);
-    setBusy(true);
+    if (!query) return;
+    setSearchBusy(true);
     try {
-      const data = await geocodeName(query);
-      setResults(data);
+      const url = `https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(
+        query
+      )}&limit=1`;
+      const res = await fetch(url, { headers: { "Accept-Language": "en" } });
+      const data = (await res.json()) as Array<any>;
       if (data[0]) {
-        controllerRef.current?.fly(data[0].lat, data[0].lon, 16);
+        const lat = parseFloat(data[0].lat);
+        const lon = parseFloat(data[0].lon);
+        controllerRef.current?.fly(lat, lon, 17);
+        setTemp({ lat, lon });
       }
     } finally {
-      setBusy(false);
+      setSearchBusy(false);
     }
   };
 
-  // Helper to convert stops to latlngs
-  const latlngs = (arr: Stop[]) => arr.map((s) => [s.location.latitude, s.location.longitude]) as [number, number][];
+  const latlngs = (arr: Stop[]) =>
+    arr.map((s) => [s.location.latitude, s.location.longitude]) as [number, number][];
 
   return (
     <div className="route-map-editor" style={{ position: "relative" }}>
-      {/* Search box (names/places) */}
+      {/* Search UI */}
       <form
         onSubmit={doSearch}
         className="map-search"
@@ -123,84 +211,116 @@ export default function RouteMapEditor(props: {
           placeholder="Search by place/name…"
           style={{ width: 260, border: "1px solid #ddd", borderRadius: 6, padding: "6px 8px" }}
         />
-        <button className="btn" type="submit" disabled={busy}>Search</button>
+        <button className="btn" type="submit" disabled={searchBusy}>
+          {searchBusy ? "…" : "Search"}
+        </button>
       </form>
-
-      {/* Search results list */}
-      {results.length > 0 && (
-        <div
-          style={{
-            position: "absolute",
-            zIndex: 1000,
-            top: 54,
-            left: 10,
-            background: "rgba(255,255,255,0.98)",
-            borderRadius: 8,
-            boxShadow: "0 1px 4px rgba(0,0,0,.12)",
-            maxHeight: 220,
-            overflow: "auto",
-            width: 360,
-            padding: 6,
-          }}
-        >
-          {results.map((r, i) => (
-            <div
-              key={i}
-              className="search-item"
-              onClick={() => controllerRef.current?.fly(r.lat, r.lon, 17)}
-              style={{ padding: 8, borderRadius: 6, cursor: "pointer" }}
-            >
-              {r.display}
-            </div>
-          ))}
-        </div>
-      )}
 
       <MapContainer center={center as any} zoom={14} style={{ width: "100%", height: "100%" }} scrollWheelZoom>
         <TileLayer
           attribution='&copy; OpenStreetMap contributors'
           url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
         />
-        <ClickHandler />
         <Controller />
+        <ClickCatcher />
+        <FitOnStops />
 
-        {/* Draw all overlay routes faintly, color-coded */}
+        {/* Faint overlays for other lines */}
         {overlays.map((r) => (
           <React.Fragment key={r.id}>
             {r.to.length > 1 && (
-              <Polyline positions={latlngs(r.to) as any} pathOptions={{ color: r.color, weight: 3, opacity: 0.45 }} />
+              <Polyline positions={latlngs(r.to) as any} pathOptions={{ color: r.color, weight: 3, opacity: 0.35 }} />
             )}
             {r.fro.length > 1 && (
-              <Polyline positions={latlngs(r.fro) as any} pathOptions={{ color: r.color, weight: 2, opacity: 0.25, dashArray: "6 6" }} />
+              <Polyline
+                positions={latlngs(r.fro) as any}
+                pathOptions={{ color: r.color, weight: 2, opacity: 0.2, dashArray: "6 6" }}
+              />
             )}
           </React.Fragment>
         ))}
 
-        {/* Main editable route (thicker) */}
+        {/* Main editable route polyline */}
         {stops.length > 1 && (
           <Polyline positions={latlngs(stops) as any} pathOptions={{ color: primaryColor, weight: 5, opacity: 0.95 }} />
         )}
 
-        {/* Editable markers */}
+        {/* Route stop markers (non-draggable) */}
         {stops.map((s) => {
           const pos: [number, number] = [s.location.latitude, s.location.longitude];
           return (
             <Marker
               key={s.stop_id}
               position={pos}
-              draggable
+              icon={stopIcon}
               eventHandlers={{
-                dragend: (e) => {
-                  const m = e.target as any;
-                  const ll = m.getLatLng();
-                  onMarkerMove(s.stop_id!, ll.lat, ll.lng);
-                },
                 click: () => onRenameStop(s.stop_id!),
                 contextmenu: () => onDeleteStop(s.stop_id!),
               }}
-            />
+            >
+              <Popup>
+                <div style={{ minWidth: 160 }}>
+                  <div style={{ fontWeight: 700, marginBottom: 6 }}>{s.stop_name}</div>
+                  <div style={{ fontSize: 12, color: "#444" }}>
+                    {s.location.latitude.toFixed(5)}, {s.location.longitude.toFixed(5)}
+                  </div>
+                  <div style={{ marginTop: 8, display: "flex", gap: 8 }}>
+                    <button className="btn xs" onClick={() => onRenameStop(s.stop_id!)}>Rename</button>
+                    <button className="btn xs danger" onClick={() => onDeleteStop(s.stop_id!)}>Delete</button>
+                  </div>
+                </div>
+              </Popup>
+            </Marker>
           );
         })}
+
+        {/* Temporary pin after search/map click → confirm add */}
+        {temp && (
+          <Marker position={[temp.lat, temp.lon]} icon={tempIcon}>
+            <Popup>
+              <div style={{ minWidth: 160 }}>
+                <div style={{ fontWeight: 700, marginBottom: 6 }}>Add this as a stop?</div>
+                <div style={{ fontSize: 12, color: "#444" }}>
+                  {temp.lat.toFixed(5)}, {temp.lon.toFixed(5)}
+                </div>
+                <div style={{ marginTop: 8, display: "flex", gap: 8 }}>
+                  <button
+                    className="btn xs primary"
+                    onClick={() => {
+                      onMapClick(temp.lat, temp.lon);
+                      setTemp(null);
+                    }}
+                  >
+                    Yes
+                  </button>
+                  <button className="btn xs" onClick={() => setTemp(null)}>
+                    No
+                  </button>
+                </div>
+              </div>
+            </Popup>
+          </Marker>
+        )}
+
+        {/* Live vehicles for this line & direction */}
+        {vehicles.map((v) => (
+          <Marker key={v.id} position={[v.lat, v.lon]} icon={vehicleIcon}>
+            <Popup>
+              <div style={{ minWidth: 180 }}>
+                <div style={{ fontWeight: 700, marginBottom: 4 }}>Transvahan</div>
+                <div style={{ fontSize: 12, color: "#444" }}>
+                  Status: <b>{(v.status || "unknown").toUpperCase()}</b>
+                </div>
+                <div style={{ fontSize: 12, color: "#444" }}>
+                  Direction: <b>{v.direction}</b>
+                </div>
+                <div style={{ fontSize: 12, color: "#444" }}>
+                  Occupancy: <b>{v.occupancy ?? 0}/{v.capacity ?? 0}</b>
+                </div>
+              </div>
+            </Popup>
+          </Marker>
+        ))}
       </MapContainer>
 
       {loading && <div className="map-loading">Loading…</div>}

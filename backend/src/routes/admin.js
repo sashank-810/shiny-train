@@ -1,11 +1,9 @@
-// backend/src/routes/admin.js
 import express from "express";
 import bcrypt from "bcrypt";
 
 export default function adminRoutes(db) {
   const router = express.Router();
 
-  // create driver
   router.post("/drivers", async (req, res) => {
     try {
       const { name, email, password } = req.body;
@@ -21,41 +19,35 @@ export default function adminRoutes(db) {
     }
   });
 
-  // list drivers
-  router.get("/drivers", async (req, res) => {
+  router.get("/drivers", async (_req, res) => {
     const snap = await db.collection("drivers").get();
     res.json(snap.docs.map(d => ({ id: d.id, ...d.data() })));
   });
 
-  // delete driver
   router.delete("/drivers/:id", async (req, res) => {
     await db.collection("drivers").doc(req.params.id).delete();
     res.json({ message: "Driver removed" });
   });
 
-  // analytics (usage/peak times & vehicle activity)
-  router.get("/analytics", async (req, res) => {
+  router.get("/analytics", async (_req, res) => {
     try {
-      // rough analytics example: count entries in driver_activity by type/time
       const since = new Date();
-      since.setDate(since.getDate() - 7); // last 7 days
+      since.setDate(since.getDate() - 7);
       const snap = await db.collection("driver_activity").where("createdAt", ">=", since.toISOString()).get();
       const activities = snap.docs.map(d => d.data());
-      const total = activities.length;
-      res.json({ peakUsage: "8-10AM", activeDrivers: 5, totalActivities: total });
+      res.json({ peakUsage: "8-10AM", activeDrivers: 5, totalActivities: activities.length });
     } catch (err) {
       console.error("Analytics error:", err);
       res.status(500).json({ error: "Internal server error" });
     }
   });
 
-  // manage users (list)
-  router.get("/users", async (req, res) => {
+  router.get("/users", async (_req, res) => {
     const snap = await db.collection("users").get();
     res.json(snap.docs.map(d => ({ id: d.id, ...d.data() })));
   });
 
-  // create route
+  // (Legacy sample) create route — prefer /routes POST in route.js
   router.post("/routes", async (req, res) => {
     const { name, stops = [], schedule = {} } = req.body;
     const doc = await db.collection("routes").add({ name, stops, schedule, createdAt: new Date().toISOString() });

@@ -1,5 +1,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import RouteMapEditor from "../components/RouteMapEditor";
+import VehicleLayer from "../components/VehicleLayer";
+
 import {
   listRoutes,
   getRoute,
@@ -32,7 +34,9 @@ function toStops(arr: any[], idPrefix: string): Stop[] {
     },
     sequence: Number.isFinite(s.sequence) ? Number(s.sequence) : i,
     ...Object.fromEntries(
-      Object.entries(s || {}).filter(([k]) => !["stop_id","id","stop_name","name","lat","lon","lng","sequence","location"].includes(k))
+      Object.entries(s || {}).filter(([k]) =>
+        !["stop_id","id","stop_name","name","lat","lon","lng","sequence","location"].includes(k)
+      )
     ),
   }));
 }
@@ -43,15 +47,12 @@ function normalize(full: any): RouteDoc {
   const fro = toStops(full?.directions?.fro || [], `${id}-fro`);
   return { id, route_name: name, directions: { to, fro } };
 }
-
-// deterministic color per route id/name
 const PALETTE = ["#2563eb","#16a34a","#ef4444","#f59e0b","#a855f7","#0891b2","#f43f5e","#22c55e","#0ea5e9","#eab308"];
 function colorFor(key: string) {
   let h = 0;
   for (let i = 0; i < key.length; i++) h = (h * 31 + key.charCodeAt(i)) >>> 0;
   return PALETTE[h % PALETTE.length];
 }
-
 function reverseStops(stops: Stop[]): Stop[] {
   const rev = [...stops].reverse();
   return rev.map((s, i) => ({ ...s, sequence: i }));
@@ -67,25 +68,26 @@ export default function RoutesEditor() {
   const [autoReverse, setAutoReverse] = useState(true);
   const [filter, setFilter] = useState("");
 
-  // all routes for overlay
   const [overlays, setOverlays] = useState<
     { id: string; name: string; color: string; to: Stop[]; fro: Stop[] }[]
   >([]);
 
-  // load list and all overlays
+  const [liveVehicles, setLiveVehicles] = useState<any[]>([]);
+
+  // load list and overlays
   useEffect(() => {
     (async () => {
       setLoading(true);
       try {
         const list = await listRoutes();
-        const rows = list.map((r: any) => ({
+        const arr = Array.isArray(list) ? list : [];
+        const rows = arr.map((r: any) => ({
           id: String(r.id || r.route_id),
           route_name: r.route_name || r.line || r.route_id || "Route",
         }));
         setRoutes(rows);
         if (rows.length && !selectedId) setSelectedId(rows[0].id);
 
-        // fetch full docs for overlays (background)
         const details = await Promise.all(
           rows.map(async (r) => {
             try {
@@ -110,7 +112,7 @@ export default function RoutesEditor() {
     })();
   }, []);
 
-  // load the selected line
+  // load selected route
   useEffect(() => {
     if (!selectedId) return;
     (async () => {
@@ -137,7 +139,6 @@ export default function RoutesEditor() {
     setRoutes((r) => [...r, row]);
     setSelectedId(created.id);
     setModel(emptyRoute(name.trim()));
-    // also push overlay slot
     setOverlays((o) => [...o, { id: created.id, name: name.trim(), color: colorFor(created.id), to: [], fro: [] }]);
     setDir("to");
   };
@@ -162,23 +163,22 @@ export default function RoutesEditor() {
   };
 
   const onAddStopAt = (lat: number, lon: number) => {
-    const label = prompt("Stop name:", `Stop ${currentStops.length + 1}`) || `Stop ${currentStops.length + 1}`;
+    const label =
+      prompt("Stop name:", `Stop ${currentStops.length + 1}`) ||
+      `Stop ${currentStops.length + 1}`;
     const stop: Stop = {
       stop_id: crypto.randomUUID(),
       stop_name: label,
       location: { latitude: lat, longitude: lon },
       sequence: currentStops.length,
     };
-    setModel((m) => ({ ...m, directions: { ...m.directions, [dir]: [...(m.directions[dir] || []), stop] } }));
-  };
-  const onMarkerMove = (stop_id: string, lat: number, lon: number) => {
     setModel((m) => ({
       ...m,
-      directions: {
-        ...m.directions,
-        [dir]: (m.directions[dir] || []).map((s) => (s.stop_id === stop_id ? { ...s, location: { latitude: lat, longitude: lon } } : s)),
-      },
+      directions: { ...m.directions, [dir]: [...(m.directions[dir] || []), stop] },
     }));
+  };
+  const onMarkerMove = (_stop_id: string, _lat: number, _lon: number) => {
+    // Kept for compatibility; not used (stops are non-draggable)
   };
   const onRenameStop = (stop_id: string) => {
     const s = currentStops.find((x) => x.stop_id === stop_id);
@@ -189,7 +189,9 @@ export default function RoutesEditor() {
       ...m,
       directions: {
         ...m.directions,
-        [dir]: (m.directions[dir] || []).map((x) => (x.stop_id === stop_id ? { ...x, stop_name: name } : x)),
+        [dir]: (m.directions[dir] || []).map((x) =>
+          x.stop_id === stop_id ? { ...x, stop_name: name } : x
+        ),
       },
     }));
   };
@@ -198,7 +200,9 @@ export default function RoutesEditor() {
       ...m,
       directions: {
         ...m.directions,
-        [dir]: (m.directions[dir] || []).filter((x) => x.stop_id !== stop_id).map((s, i) => ({ ...s, sequence: i })),
+        [dir]: (m.directions[dir] || [])
+          .filter((x) => x.stop_id !== stop_id)
+          .map((s, i) => ({ ...s, sequence: i })),
       },
     }));
   };
@@ -242,7 +246,6 @@ export default function RoutesEditor() {
         directions: { to, fro },
       });
 
-      // refresh overlays entry for this id
       setOverlays((os) =>
         os.map((o) =>
           o.id === model.id
@@ -265,7 +268,6 @@ export default function RoutesEditor() {
     (r.route_name + " " + r.id).toLowerCase().includes(filter.toLowerCase())
   );
 
-  // overlays should include all lines; keep selected line too (drawn thicker by map)
   const overlaysForMap = overlays;
 
   const viewStops = useMemo<Stop[]>(() => {
@@ -328,10 +330,18 @@ export default function RoutesEditor() {
 
       <div className="re-body">
         <div className="map-col">
+          {/* Live vehicles for selected line+direction */}
+          <VehicleLayer
+            routeId={selectedId}
+            direction={dir}
+            onData={(rows) => setLiveVehicles(rows)}
+          />
+
           <RouteMapEditor
             stops={viewStops}
             primaryColor={primaryColor}
             overlays={overlaysForMap}
+            vehicles={liveVehicles}
             onMapClick={froReadonly ? () => {} : onAddStopAt}
             onMarkerMove={froReadonly ? () => {} : onMarkerMove}
             onRenameStop={froReadonly ? () => {} : onRenameStop}
@@ -379,7 +389,7 @@ export default function RoutesEditor() {
             ))}
           </ol>
           <p className="hint">
-            Tip: click on the map to add a stop; drag markers to reposition.
+            Tip: use the map or search box to drop a pin; confirm to add a stop. Click a stop to rename, right-click to delete.
           </p>
         </div>
       </div>

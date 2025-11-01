@@ -1,4 +1,3 @@
-// backend/src/routes/stops.js
 import { Router } from "express";
 import { findNearbyStops } from "../utils/geo.js";
 
@@ -18,14 +17,14 @@ export default function stopsRoutes() {
     res.json({ count: stops.length, stops });
   });
 
-    router.get("/all", async (req, res) => {
-      try {
-        const stops = findNearbyStops(13.016, 77.565, 9999999); // all
-        res.json(stops);
-      } catch (err) {
-        res.status(500).json({ error: err.message });
-      }
-    });
+  router.get("/all", async (_req, res) => {
+    try {
+      const stops = findNearbyStops(13.016, 77.565, 9999999);
+      res.json(stops);
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  });
 
   return router;
 }

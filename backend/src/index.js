@@ -1,12 +1,6 @@
 /**
  * backend/src/index.js
- * FINAL — WebSocket auth-first + Direction-aware broadcast (ready to paste)
- *
- * - Waits for initial { type: 'auth', token: '...' } message from client
- * - Verifies JWT and sets ws.userRole from token (role|userRole|type)
- * - Falls back to ?role= or /ws/:role or header if auth not sent in timeout
- * - Broadcasts all vehicles (with route_id + direction)
- * - Keeps all previous features intact (alerts, planner, stops, etc.)
+ * WebSocket auth-first + Direction-aware broadcast + robust CORS for ngrok
  */
 
 import express from "express";
@@ -31,13 +25,13 @@ import driverRoutes from "./routes/driver.js";
 import stopsRoutes from "./routes/stops.js";
 import plannerRoutes from "./routes/planner.js";
 
-// -----------------------------------------------------------------------------
-// Environment + Firebase
-// -----------------------------------------------------------------------------
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 dotenv.config({ path: path.resolve(__dirname, "../.env") });
 
+// ----------------------------------------------------------------------------
+// Firebase init
+// ----------------------------------------------------------------------------
 function initFirebase() {
   if (admin.apps.length) return admin.app();
 
@@ -47,8 +41,8 @@ function initFirebase() {
   if (emulatorHost) {
     console.log(`🔥 Using Firestore Emulator: ${emulatorHost}`);
     admin.initializeApp({ projectId });
-    const db = admin.firestore();
-    db.settings({ host: emulatorHost, ssl: false });
+    const dbEmu = admin.firestore();
+    dbEmu.settings({ host: emulatorHost, ssl: false });
     return admin.app();
   }
 
@@ -69,33 +63,56 @@ function initFirebase() {
   console.log(`☁️ Firebase initialized (projectId=${serviceAccount.project_id})`);
   return admin.app();
 }
-
 initFirebase();
 const db = admin.firestore();
 
-// -----------------------------------------------------------------------------
-// Express setup (unchanged)
-// -----------------------------------------------------------------------------
+// ----------------------------------------------------------------------------
+// Express + CORS (explicit to allow Authorization + ngrok header)
+// ----------------------------------------------------------------------------
 const app = express();
-app.use(cors());
+
+const corsOptions = {
+  origin: (origin, cb) => cb(null, true),          // allow all (or list your domains)
+  credentials: true,
+  methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+  allowedHeaders: [
+    "Content-Type",
+    "Authorization",
+    "ngrok-skip-browser-warning",
+    "X-Requested-With",
+  ],
+  exposedHeaders: [],
+};
+
+app.use((req, res, next) => {
+  // ensure header survives through proxies
+  if (req.headers["ngrok-skip-browser-warning"] === undefined) {
+    req.headers["ngrok-skip-browser-warning"] = "true";
+  }
+  res.setHeader("ngrok-skip-browser-warning", "true");
+  next();
+});
+
+app.use(cors(corsOptions));
 app.use(express.json({ limit: "1mb" }));
 
+// Routers
 app.use("/auth", authRoutes(db));
 app.use("/vehicle", authenticate, vehicleRoutes(db));
-app.use("/routes", routeRoutes(db)); // routes public (no auth)
-app.use("/stops", routeRoutes(db));  // fallback for stop endpoints
+app.use("/routes", routeRoutes(db));      // public: read + admin-protected write inside
+app.use("/stops", routeRoutes(db));       // legacy fallback
 app.use("/feedback", authenticate, feedbackRoutes(db));
 app.use("/admin", authenticate, adminRoutes(db));
 app.use("/driver", driverRoutes(db));
 
 console.log("🛠️ Routes loaded successfully.");
 
-// -----------------------------------------------------------------------------
+// ----------------------------------------------------------------------------
 // HTTP + WebSocket Server
-// -----------------------------------------------------------------------------
+// ----------------------------------------------------------------------------
 const PORT = process.env.PORT || 5001;
 const server = app.listen(PORT, () =>
-  console.log(`🚀 Backend running on http://10.81.30.77:${PORT}`)
+  console.log(`🚀 Backend running on http://localhost:${PORT}`)
 );
 
 const wss = new WebSocketServer({ noServer: true });
@@ -106,24 +123,21 @@ server.on("upgrade", (req, socket, head) => {
     const url = req.url || "";
     let rawRole = "";
 
-    // 1) path style /ws/driver
     const pathMatch = (url || "").match(/^\/ws\/([a-z]+)/i);
     if (pathMatch) rawRole = pathMatch[1];
 
-    // 2) fallback query ?role=driver
     if (!rawRole && url.includes("?")) {
       const parsed = querystring.parse(url.split("?")[1]);
       rawRole = parsed.role ? String(parsed.role).toLowerCase().trim() : "";
     }
 
-    // 3) fallback header x-user-role (if any)
     const headerRaw = req.headers["x-user-role"]
       ? String(req.headers["x-user-role"]).toLowerCase().trim()
       : "";
 
     const candidate = rawRole || headerRaw || "";
     req.roleParam = ["user", "driver"].includes(candidate) ? candidate : "user";
-  } catch (err) {
+  } catch {
     req.roleParam = "user";
   }
 
@@ -132,9 +146,7 @@ server.on("upgrade", (req, socket, head) => {
   });
 });
 
-// -----------------------------------------------------------------------------
-// WebSocket connection handler — Direction-aware + Auth-first
-// -----------------------------------------------------------------------------
+// WebSocket
 wss.on("connection", (ws, req) => {
   let roleGuess = req.roleParam || "user";
   const clientIp =
@@ -153,8 +165,6 @@ wss.on("connection", (ws, req) => {
     ws.role = ws.userRole;
     ws._roleHint = ws.userRole;
 
-    console.log(`📡 WebSocket connected [role=${ws.userRole}, ip=${clientIp}]`);
-
     try {
       ws.send(
         JSON.stringify({
@@ -162,7 +172,7 @@ wss.on("connection", (ws, req) => {
           data: { role: ws.userRole, ip: clientIp, time: new Date().toISOString() },
         })
       );
-    } catch (e) {}
+    } catch {}
 
     broadcastInterval = setInterval(async () => {
       try {
@@ -173,7 +183,7 @@ wss.on("connection", (ws, req) => {
             id: doc.id,
             vehicle_id: v.plateNo ?? doc.id,
             route_id: v.currentRoute ?? "unknown",
-            direction: v.direction ?? "to", // ✅ Direction support added
+            direction: v.direction ?? "to",
             lat: v.location?.lat ?? 0,
             lng: v.location?.lng ?? 0,
             occupancy: v.occupancy ?? 0,
@@ -198,25 +208,19 @@ wss.on("connection", (ws, req) => {
   // Fallback if auth not received
   authTimer = setTimeout(() => {
     if (!authenticated) {
-      console.log(
-        `⏱️ Auth timeout — proceeding with guessed role=${roleGuess} [${clientIp}]`
-      );
       startBroadcast();
     }
   }, 4000);
 
-  // Handle messages
   ws.on("message", (raw) => {
     try {
       const msg = JSON.parse(raw.toString());
       if (!msg || typeof msg !== "object") return;
 
-      // 🔐 Handle authentication
       if (msg.type === "auth") {
         clearTimeout(authTimer);
         const token = msg.token || msg.jwt || msg.authToken;
         if (!token) {
-          console.log("⚠️ WS auth message missing token — using guessed role.");
           startBroadcast();
           return;
         }
@@ -224,12 +228,10 @@ wss.on("connection", (ws, req) => {
         try {
           const secret = process.env.JWT_SECRET || "secret";
           const decoded = jwt.verify(token, secret);
-
           const tokenRole = (decoded.role || decoded.userRole || decoded.type || "")
             .toString()
             .toLowerCase()
             .trim();
-
           if (["driver", "user", "admin"].includes(tokenRole)) roleGuess = tokenRole;
 
           ws.user = decoded;
@@ -239,56 +241,40 @@ wss.on("connection", (ws, req) => {
           authenticated = true;
 
           ws.send(JSON.stringify({ type: "auth_ack", success: true, role: ws.userRole }));
-          console.log(`🔐 Authenticated WS [role=${ws.userRole}, ip=${clientIp}]`);
         } catch (err) {
-          console.warn("❌ WS token verification failed:", err.message);
-          ws.send(
-            JSON.stringify({ type: "auth_ack", success: false, error: "invalid_token" })
-          );
+          ws.send(JSON.stringify({ type: "auth_ack", success: false, error: "invalid_token" }));
         } finally {
           startBroadcast();
         }
         return;
       }
 
-      // 💓 Heartbeat
       if (msg.type === "ping") {
         ws.send(JSON.stringify({ type: "pong", time: Date.now() }));
         return;
       }
     } catch (err) {
-      console.warn("⚠️ WS message parse error:", err);
+      console.warn("WS parse error:", err);
     }
   });
 
   ws.on("close", () => {
     if (authTimer) clearTimeout(authTimer);
     if (broadcastInterval) clearInterval(broadcastInterval);
-    console.log(`❌ WebSocket disconnected [role=${ws.userRole}, ip=${clientIp}]`);
   });
 
   ws.on("error", (err) => {
-    console.warn(`⚠️ WebSocket error [ip=${clientIp}]:`, err);
+    console.warn(`WS error [ip=${clientIp}]:`, err);
   });
 });
 
-// -----------------------------------------------------------------------------
-// Alerts mount (unchanged)
-// -----------------------------------------------------------------------------
+// Alerts / Stops / Planner / Health
 const alertsRouter = alertsRoutes(db, wss);
 app.use("/alerts", alertsRouter);
-console.log("🔔 Alerts route mounted (persistent instance).");
-
-// -----------------------------------------------------------------------------
-// Stops + Planner mount (unchanged)
-// -----------------------------------------------------------------------------
 app.use("/stops", stopsRoutes());
 app.use("/planner", plannerRoutes());
 
-// -----------------------------------------------------------------------------
-// Health check (unchanged)
-// -----------------------------------------------------------------------------
-app.get("/health", async (req, res) => {
+app.get("/health", async (_req, res) => {
   try {
     await db.collection("users").limit(1).get();
     res.json({ ok: true });
@@ -296,5 +282,8 @@ app.get("/health", async (req, res) => {
     res.status(500).json({ ok: false, error: err.message });
   }
 });
+
+import liveRoutes from "./routes/live.js";
+app.use("/live", liveRoutes(db, wss));
 
 export { db, wss };
