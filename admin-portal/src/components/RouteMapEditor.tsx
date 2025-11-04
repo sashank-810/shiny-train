@@ -1,4 +1,3 @@
-// admin-portal/src/components/RouteMapEditor.tsx
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   MapContainer,
@@ -14,7 +13,7 @@ import "leaflet/dist/leaflet.css";
 
 // ---------- Inline SVG icons ----------
 const stopSvg =
-  'data:image/svg+xml;utf8,' +
+  "data:image/svg+xml;utf8," +
   encodeURIComponent(
     `<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 48 48">
       <defs>
@@ -29,7 +28,7 @@ const stopSvg =
   );
 
 const tempPinSvg =
-  'data:image/svg+xml;utf8,' +
+  "data:image/svg+xml;utf8," +
   encodeURIComponent(
     `<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 48 48">
       <path d="M24 2C14 2 6 10 6 20c0 12 16 26 17.4 27.2.3.2.9.2 1.2 0C26 46 42 32 42 20 42 10 34 2 24 2z" fill="#ef4444"/>
@@ -38,7 +37,7 @@ const tempPinSvg =
   );
 
 const vehicleSvg =
-  'data:image/svg+xml;utf8,' +
+  "data:image/svg+xml;utf8," +
   encodeURIComponent(
     `<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 48 48">
       <path d="M8 34c0-6 4-18 4-18 1-3 4-6 7-6h10c3 0 6 3 7 6 0 0 4 12 4 18v4c0 1-1 2-2 2h-2a3 3 0 0 1-6 0H18a3 3 0 0 1-6 0h-2c-1 0-2-1-2-2v-4Z" fill="#16a34a"/>
@@ -46,9 +45,21 @@ const vehicleSvg =
     </svg>`
   );
 
-const stopIcon = L.icon({ iconUrl: stopSvg, iconSize: [32, 32], iconAnchor: [16, 30] });
-const tempIcon = L.icon({ iconUrl: tempPinSvg, iconSize: [32, 32], iconAnchor: [16, 30] });
-const vehicleIcon = L.icon({ iconUrl: vehicleSvg, iconSize: [34, 34], iconAnchor: [17, 28] });
+const stopIcon = L.icon({
+  iconUrl: stopSvg,
+  iconSize: [32, 32],
+  iconAnchor: [16, 30],
+});
+const tempIcon = L.icon({
+  iconUrl: tempPinSvg,
+  iconSize: [32, 32],
+  iconAnchor: [16, 30],
+});
+const vehicleIcon = L.icon({
+  iconUrl: vehicleSvg,
+  iconSize: [34, 34],
+  iconAnchor: [17, 28],
+});
 
 // ---------- Types ----------
 type Stop = {
@@ -68,14 +79,25 @@ type OverlayRoute = {
 };
 
 type Vehicle = {
-  id: string;
-  route_id: string;
-  direction: "to" | "fro";
-  lat: number;
-  lon: number;
+  id?: string;
+  vehicle_id?: string;
+  plateNo?: string;
+  route_id?: string;
+  direction?: "to" | "fro" | string;
+  lat?: number;
+  lng?: number;
+  lon?: number;
   status?: string;
   occupancy?: number;
   capacity?: number;
+  location?: {
+    lat?: number;
+    lng?: number;
+    lon?: number;
+    latitude?: number;
+    longitude?: number;
+  };
+  [k: string]: any;
 };
 
 // ---------- Helpers ----------
@@ -102,7 +124,11 @@ function useMapController() {
 }
 
 function hashStops(stops: Stop[]) {
-  return stops.map((s) => `${s.location.latitude.toFixed(6)},${s.location.longitude.toFixed(6)}`).join("|");
+  return stops
+    .map((s) =>
+      `${s.location.latitude.toFixed(6)},${s.location.longitude.toFixed(6)}`
+    )
+    .join("|");
 }
 
 export default function RouteMapEditor(props: {
@@ -129,7 +155,8 @@ export default function RouteMapEditor(props: {
 
   // ----- Initial center (uncontrolled after mount) -----
   const initialCenter = useMemo<[number, number]>(() => {
-    if (stops.length) return [stops[0].location.latitude, stops[0].location.longitude];
+    if (stops.length)
+      return [stops[0].location.latitude, stops[0].location.longitude];
     const ov = overlays.find((o) => o.to.length);
     if (ov) return [ov.to[0].location.latitude, ov.to[0].location.longitude];
     return [12.9716, 77.5946]; // Bengaluru fallback
@@ -162,7 +189,9 @@ export default function RouteMapEditor(props: {
       const h = hashStops(stops);
       const changed = h !== prevStopsHashRef.current;
       if (changed && !userTouchedRef.current) {
-        const latlngs = stops.map((s) => [s.location.latitude, s.location.longitude]) as [number, number][];
+        const latlngs = stops.map(
+          (s) => [s.location.latitude, s.location.longitude] as [number, number]
+        );
         if (latlngs.length >= 2) ctl.fitBounds(latlngs);
       }
       if (changed) prevStopsHashRef.current = h;
@@ -182,7 +211,9 @@ export default function RouteMapEditor(props: {
   };
 
   // ----- Search by name → center and drop temp marker -----
-  const controllerRef = useRef<ReturnType<typeof useMapController> | null>(null);
+  const controllerRef = useRef<ReturnType<typeof useMapController> | null>(
+    null
+  );
   const GrabController = () => {
     controllerRef.current = useMapController() as any;
     return null;
@@ -196,7 +227,9 @@ export default function RouteMapEditor(props: {
     if (!query) return;
     setSearchBusy(true);
     try {
-      const url = `https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(query)}&limit=1`;
+      const url = `https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(
+        query
+      )}&limit=1`;
       const res = await fetch(url, { headers: { "Accept-Language": "en" } });
       const data = (await res.json()) as Array<any>;
       if (data[0]) {
@@ -211,10 +244,72 @@ export default function RouteMapEditor(props: {
   };
 
   const latlngs = (arr: Stop[]) =>
-    arr.map((s) => [s.location.latitude, s.location.longitude]) as [number, number][];
+    arr.map(
+      (s) => [s.location.latitude, s.location.longitude] as [number, number]
+    );
+
+  // ---------- SMOOTHED VEHICLES (fixes blinking when parent sends [])
+  const [smoothedVehicles, setSmoothedVehicles] = useState<Vehicle[]>([]);
+  useEffect(() => {
+    setSmoothedVehicles((prev) => {
+      if (!vehicles || vehicles.length === 0) {
+        // don't clear to avoid blink when feed briefly empty
+        return prev;
+      }
+      return vehicles;
+    });
+  }, [vehicles]);
+
+  // ---------- Helper to safely read vehicle coordinates ----------
+  const resolvedVehicles = useMemo(() => {
+    return (smoothedVehicles || []).map((v) => {
+      // latitude
+      const latRaw =
+        typeof v.lat === "number"
+          ? v.lat
+          : typeof v.location?.lat === "number"
+          ? v.location.lat
+          : typeof v.location?.latitude === "number"
+          ? v.location.latitude
+          : undefined;
+
+      // longitude: accept lon, lng, location.lon, location.lng, location.longitude
+      const lngRaw =
+        typeof v.lon === "number"
+          ? v.lon
+          : typeof v.lng === "number"
+          ? v.lng
+          : typeof v.location?.lon === "number"
+          ? v.location.lon
+          : typeof v.location?.lng === "number"
+          ? v.location.lng
+          : typeof v.location?.longitude === "number"
+          ? v.location.longitude
+          : undefined;
+
+      const lat = typeof latRaw === "number" ? latRaw : NaN;
+      const lng = typeof lngRaw === "number" ? lngRaw : NaN;
+
+      return {
+        ...v,
+        _lat: lat,
+        _lng: lng,
+      } as Vehicle & { _lat: number; _lng: number };
+    });
+  }, [smoothedVehicles]);
 
   return (
     <div className="route-map-editor" style={{ position: "relative" }}>
+      {/* Kill Leaflet fade animation for markers to avoid flicker */}
+      <style>
+        {`
+          .leaflet-fade-anim .leaflet-marker-icon,
+          .leaflet-fade-anim .leaflet-popup {
+            transition: none !important;
+          }
+        `}
+      </style>
+
       {/* Search UI */}
       <form
         onSubmit={doSearch}
@@ -236,7 +331,12 @@ export default function RouteMapEditor(props: {
           value={q}
           onChange={(e) => setQ(e.target.value)}
           placeholder="Search by place/name…"
-          style={{ width: 260, border: "1px solid #ddd", borderRadius: 6, padding: "6px 8px" }}
+          style={{
+            width: 260,
+            border: "1px solid #ddd",
+            borderRadius: 6,
+            padding: "6px 8px",
+          }}
         />
         <button className="btn" type="submit" disabled={searchBusy}>
           {searchBusy ? "…" : "Search"}
@@ -244,9 +344,14 @@ export default function RouteMapEditor(props: {
       </form>
 
       {/* NOTE: pass center/zoom once; don't control afterwards */}
-      <MapContainer center={initialCenter as any} zoom={14} style={{ width: "100%", height: "100%" }} scrollWheelZoom>
+      <MapContainer
+        center={initialCenter as any}
+        zoom={14}
+        style={{ width: "100%", height: "100%" }}
+        scrollWheelZoom
+      >
         <TileLayer
-          attribution='&copy; OpenStreetMap contributors'
+          attribution="&copy; OpenStreetMap contributors"
           url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
         />
         <GrabController />
@@ -258,12 +363,20 @@ export default function RouteMapEditor(props: {
         {overlays.map((r) => (
           <React.Fragment key={r.id}>
             {r.to.length > 1 && (
-              <Polyline positions={latlngs(r.to) as any} pathOptions={{ color: r.color, weight: 3, opacity: 0.35 }} />
+              <Polyline
+                positions={latlngs(r.to) as any}
+                pathOptions={{ color: r.color, weight: 3, opacity: 0.35 }}
+              />
             )}
             {r.fro.length > 1 && (
               <Polyline
                 positions={latlngs(r.fro) as any}
-                pathOptions={{ color: r.color, weight: 2, opacity: 0.2, dashArray: "6 6" }}
+                pathOptions={{
+                  color: r.color,
+                  weight: 2,
+                  opacity: 0.2,
+                  dashArray: "6 6",
+                }}
               />
             )}
           </React.Fragment>
@@ -271,12 +384,22 @@ export default function RouteMapEditor(props: {
 
         {/* Main editable route polyline */}
         {stops.length > 1 && (
-          <Polyline positions={latlngs(stops) as any} pathOptions={{ color: primaryColor, weight: 5, opacity: 0.95 }} />
+          <Polyline
+            positions={latlngs(stops) as any}
+            pathOptions={{
+              color: primaryColor,
+              weight: 5,
+              opacity: 0.95,
+            }}
+          />
         )}
 
         {/* Route stop markers (non-draggable) with right-click confirmation */}
         {stops.map((s) => {
-          const pos: [number, number] = [s.location.latitude, s.location.longitude];
+          const pos: [number, number] = [
+            s.location.latitude,
+            s.location.longitude,
+          ];
           return (
             <Marker
               key={s.stop_id}
@@ -288,7 +411,9 @@ export default function RouteMapEditor(props: {
                   // ✅ Confirm before deleting
                   e.originalEvent?.preventDefault();
                   e.originalEvent?.stopPropagation();
-                  const ok = window.confirm(`Delete stop "${s.stop_name}"? This cannot be undone.`);
+                  const ok = window.confirm(
+                    `Delete stop "${s.stop_name}"? This cannot be undone.`
+                  );
                   if (ok) {
                     onDeleteStop(s.stop_id!);
                   }
@@ -300,11 +425,20 @@ export default function RouteMapEditor(props: {
                   style={{ minWidth: 160 }}
                   onClick={(e) => e.stopPropagation()} // prevent bubbling to map
                 >
-                  <div style={{ fontWeight: 700, marginBottom: 6 }}>{s.stop_name}</div>
-                  <div style={{ fontSize: 12, color: "#444" }}>
-                    {s.location.latitude.toFixed(5)}, {s.location.longitude.toFixed(5)}
+                  <div style={{ fontWeight: 700, marginBottom: 6 }}>
+                    {s.stop_name}
                   </div>
-                  <div style={{ marginTop: 8, display: "flex", gap: 8 }}>
+                  <div style={{ fontSize: 12, color: "#444" }}>
+                    {s.location.latitude.toFixed(5)},{" "}
+                    {s.location.longitude.toFixed(5)}
+                  </div>
+                  <div
+                    style={{
+                      marginTop: 8,
+                      display: "flex",
+                      gap: 8,
+                    }}
+                  >
                     <button
                       className="btn xs"
                       onClick={(e) => {
@@ -318,7 +452,9 @@ export default function RouteMapEditor(props: {
                       className="btn xs danger"
                       onClick={(e) => {
                         e.stopPropagation();
-                        const ok = window.confirm(`Delete stop "${s.stop_name}"? This cannot be undone.`);
+                        const ok = window.confirm(
+                          `Delete stop "${s.stop_name}"? This cannot be undone.`
+                        );
                         if (ok) onDeleteStop(s.stop_id!);
                       }}
                     >
@@ -339,11 +475,19 @@ export default function RouteMapEditor(props: {
                 style={{ minWidth: 160 }}
                 onClick={(e) => e.stopPropagation()} // ✅ prevent map click beneath popup
               >
-                <div style={{ fontWeight: 700, marginBottom: 6 }}>Add this as a stop?</div>
+                <div style={{ fontWeight: 700, marginBottom: 6 }}>
+                  Add this as a stop?
+                </div>
                 <div style={{ fontSize: 12, color: "#444" }}>
                   {temp.lat.toFixed(5)}, {temp.lon.toFixed(5)}
                 </div>
-                <div style={{ marginTop: 8, display: "flex", gap: 8 }}>
+                <div
+                  style={{
+                    marginTop: 8,
+                    display: "flex",
+                    gap: 8,
+                  }}
+                >
                   <button
                     className="btn xs primary"
                     onClick={(e) => {
@@ -370,26 +514,59 @@ export default function RouteMapEditor(props: {
         )}
 
         {/* Live vehicles for this line & direction */}
-        {vehicles.map((v) =>
-          Number.isFinite(v.lat) && Number.isFinite(v.lon) ? (
-            <Marker key={v.id} position={[v.lat, v.lon]} icon={vehicleIcon}>
+        {resolvedVehicles.map((v) => {
+          const lat = v._lat;
+          const lng = v._lng;
+          if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+
+          const pos: [number, number] = [lat, lng];
+          // ✅ stable key based only on identity (no coords)
+          const key = String(
+            v.id || v.vehicle_id || v.plateNo || "vehicle"
+          );
+
+          return (
+            <Marker
+              key={key}
+              position={pos}
+              icon={vehicleIcon}
+              zIndexOffset={1000}
+            >
               <Popup>
                 <div style={{ minWidth: 180 }}>
-                  <div style={{ fontWeight: 700, marginBottom: 4 }}>Transvahan</div>
-                  <div style={{ fontSize: 12, color: "#444" }}>
-                    Status: <b>{(v.status || "unknown").toUpperCase()}</b>
+                  <div style={{ fontWeight: 700, marginBottom: 4 }}>
+                    Transvahan
                   </div>
                   <div style={{ fontSize: 12, color: "#444" }}>
-                    Direction: <b>{v.direction}</b>
+                    Status:{" "}
+                    <b>
+                      {(v.status || "unknown")
+                        .toString()
+                        .toUpperCase()}
+                    </b>
                   </div>
+                  {v.direction && (
+                    <div style={{ fontSize: 12, color: "#444" }}>
+                      Direction: <b>{v.direction}</b>
+                    </div>
+                  )}
                   <div style={{ fontSize: 12, color: "#444" }}>
-                    Occupancy: <b>{v.occupancy ?? 0}/{v.capacity ?? 0}</b>
+                    Occupancy:{" "}
+                    <b>
+                      {typeof v.occupancy === "number"
+                        ? v.occupancy
+                        : 0}
+                      /
+                      {typeof v.capacity === "number"
+                        ? v.capacity
+                        : 0}
+                    </b>
                   </div>
                 </div>
               </Popup>
             </Marker>
-          ) : null
-        )}
+          );
+        })}
       </MapContainer>
 
       {loading && <div className="map-loading">Loading…</div>}

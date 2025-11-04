@@ -1,4 +1,3 @@
-// backend/src/routes/vehicle.js
 import { Router } from "express";
 
 export default function vehicleRoutes(db) {
@@ -7,7 +6,7 @@ export default function vehicleRoutes(db) {
   router.get("/", async (_req, res) => {
     try {
       const snap = await db.collection("vehicles").get();
-      const vehicles = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+      const vehicles = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
       res.json(vehicles);
     } catch (err) {
       console.error("Vehicle list error:", err);
@@ -19,7 +18,8 @@ export default function vehicleRoutes(db) {
     try {
       const id = req.params.id;
       const doc = await db.collection("vehicles").doc(id).get();
-      if (!doc.exists) return res.status(404).json({ error: "Vehicle not found" });
+      if (!doc.exists)
+        return res.status(404).json({ error: "Vehicle not found" });
       res.json({ id: doc.id, ...doc.data() });
     } catch (err) {
       console.error("Vehicle get error:", err);
@@ -65,6 +65,24 @@ export default function vehicleRoutes(db) {
       res.json({ ok: true });
     } catch (err) {
       console.error("Vehicle patch error:", err);
+      res.status(500).json({ error: "Internal server error" });
+    }
+  });
+
+  // ✅ NEW: PATCH /vehicle/:id/capacity — specific capacity update
+  router.patch("/:id/capacity", async (req, res) => {
+    try {
+      const id = req.params.id;
+      const { capacity } = req.body;
+      if (typeof capacity !== "number" || capacity < 1)
+        return res.status(400).json({ error: "Invalid capacity" });
+      await db
+        .collection("vehicles")
+        .doc(id)
+        .set({ capacity, updatedAt: new Date().toISOString() }, { merge: true });
+      res.json({ ok: true, id, capacity });
+    } catch (err) {
+      console.error("Vehicle capacity update error:", err);
       res.status(500).json({ error: "Internal server error" });
     }
   });

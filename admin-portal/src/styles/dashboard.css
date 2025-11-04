@@ -94,3 +94,9 @@ h3{margin:0 0 8px 0;font-size:16px}
 /* small helpers */
 .center{display:flex;align-items:center;justify-content:center}
 .muted{color:var(--muted);font-size:13px}
+
+/* 🔧 Leaflet: disable marker fade animation to avoid "blinking" when positions update */
+.leaflet-fade-anim .leaflet-marker-icon,
+.leaflet-fade-anim .leaflet-popup {
+  transition: none !important;
+}

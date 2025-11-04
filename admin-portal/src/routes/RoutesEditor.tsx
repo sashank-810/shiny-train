@@ -12,6 +12,8 @@ import {
   addStop as apiAddStop,
   updateStop as apiUpdateStop,
 } from "../services/routes";
+import { fetchAssignments, Assignment } from "../services/assignments";
+import { fetchVehicles } from "../services/admin";
 import "../styles/route-editor.css";
 
 type DirectionKey = "to" | "fro";
@@ -26,6 +28,21 @@ type RouteDoc = {
   id: string;
   route_name: string;
   directions: { to: Stop[]; fro: Stop[] };
+};
+
+type AssignmentStatus = {
+  route_id: string;
+  direction: DirectionKey;
+  vehicle_id?: string;
+  vehicle_plate?: string;
+  driver_id?: string;
+  driver_name?: string;
+  driver_email?: string;
+  status?: string;
+  occupancy?: number;
+  capacity?: number;
+  lat?: number;
+  lon?: number;
 };
 
 function emptyRoute(name = "New Line"): RouteDoc {
@@ -105,6 +122,11 @@ export default function RoutesEditor() {
 
   const [liveVehicles, setLiveVehicles] = useState<any[]>([]);
 
+  // assignment status for current route + direction
+  const [assignStatus, setAssignStatus] = useState<AssignmentStatus | null>(null);
+  const [assignLoading, setAssignLoading] = useState(false);
+  const [assignError, setAssignError] = useState<string | null>(null);
+
   // ---------------------- load list and overlays ----------------------
   useEffect(() => {
     (async () => {
@@ -157,6 +179,93 @@ export default function RoutesEditor() {
       }
     })();
   }, [selectedId]);
+
+  // ---------------------- load assignment status for selected route+dir ----------------------
+  useEffect(() => {
+    if (!selectedId) {
+      setAssignStatus(null);
+      setAssignError(null);
+      return;
+    }
+
+    let cancelled = false;
+
+    (async () => {
+      try {
+        setAssignLoading(true);
+        setAssignError(null);
+
+        const [assignments, vehicles] = await Promise.all([
+          fetchAssignments({ route_id: selectedId, includeInactive: true }),
+          fetchVehicles(),
+        ]);
+
+        if (cancelled) return;
+
+        const list: Assignment[] = Array.isArray(assignments) ? assignments : [];
+        // pick the active assignment for this direction (at most one by design)
+        const active = list.find(
+          (a) =>
+            a.route_id === selectedId &&
+            (a.direction as DirectionKey) === dir &&
+            a.active !== false
+        );
+
+        if (!active) {
+          setAssignStatus(null);
+          return;
+        }
+
+        const vList = Array.isArray(vehicles) ? vehicles : [];
+        const veh = vList.find((vv: any) => vv.id === active.vehicle_id);
+
+        const status: AssignmentStatus = {
+          route_id: active.route_id,
+          direction: active.direction as DirectionKey,
+          vehicle_id: active.vehicle_id,
+          vehicle_plate:
+            (active as any).vehicle_plate ||
+            veh?.plateNo ||
+            veh?.vehicle_id ||
+            active.vehicle_id,
+          driver_id: active.driver_id,
+          driver_name: (active as any).driver_name,
+          driver_email: (active as any).driver_email,
+          status: veh?.status,
+          occupancy:
+            typeof veh?.occupancy === "number" ? veh.occupancy : undefined,
+          capacity:
+            typeof veh?.capacity === "number" ? veh.capacity : undefined,
+          lat:
+            veh?.location?.lat ??
+            veh?.location?.latitude ??
+            undefined,
+          lon:
+            veh?.location?.lon ??
+            veh?.location?.lng ??
+            veh?.location?.longitude ??
+            undefined,
+        };
+
+        setAssignStatus(status);
+      } catch (err: any) {
+        if (cancelled) return;
+        console.error("Assignment status fetch error:", err);
+        setAssignStatus(null);
+        setAssignError(
+          err?.response?.data?.error ||
+            err?.message ||
+            "Failed to load assignment status"
+        );
+      } finally {
+        if (!cancelled) setAssignLoading(false);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedId, dir]);
 
   const currentStops = useMemo<Stop[]>(
     () => (model?.directions?.[dir] || []).map((s, i) => ({ ...s, sequence: i })),
@@ -297,7 +406,6 @@ export default function RoutesEditor() {
         ),
       },
     }));
-    // (Optional) you could also call apiUpdateStop here to persist renames immediately.
   };
 
   // delete stop: backend first, then local state
@@ -331,9 +439,7 @@ export default function RoutesEditor() {
   };
 
   /**
-   * ✅ Move stop up/down:
-   *  - Optimistically reorder locally
-   *  - Call PUT /routes/:id/stops/:stopId with new sequence so it persists
+   * ✅ Move stop up/down and persist order
    */
   const moveStop = (stop_id: string, delta: number) => {
     const arr = [...currentStops];
@@ -342,7 +448,6 @@ export default function RoutesEditor() {
     const j = i + delta;
     if (j < 0 || j >= arr.length) return;
 
-    // local reorder
     [arr[i], arr[j]] = [arr[j], arr[i]];
     const renum = arr.map((s, idx) => ({ ...s, sequence: idx }));
 
@@ -351,19 +456,16 @@ export default function RoutesEditor() {
       directions: { ...m.directions, [dir]: renum },
     }));
 
-    // persist to backend (only if route has an id)
     if (!model.id) return;
 
     (async () => {
       try {
         await apiUpdateStop(model.id, stop_id, {
           direction: dir,
-          sequence: j, // new index
+          sequence: j,
         });
       } catch (err) {
         console.error("Reorder stop error:", err);
-        // we keep optimistic order; on hard reload it will fall back
-        // to server order if something went wrong.
       }
     })();
   };
@@ -526,6 +628,70 @@ export default function RoutesEditor() {
               {saving ? "Saving…" : "Save"}
             </button>
           </div>
+        </div>
+
+        {/* assignment summary banner */}
+        <div
+          className="assignment-banner"
+          style={{
+            marginTop: 8,
+            padding: "8px 10px",
+            borderRadius: 8,
+            background: "#f1f5f9",
+            fontSize: 13,
+          }}
+        >
+          <strong>
+            Assignment ({dir.toUpperCase()}):{" "}
+          </strong>
+          {assignLoading ? (
+            <span>Loading…</span>
+          ) : assignError ? (
+            <span style={{ color: "#b91c1c" }}>Error: {assignError}</span>
+          ) : !assignStatus ? (
+            <span>No active vehicle assigned for this direction.</span>
+          ) : (
+            <span>
+              Vehicle:{" "}
+              <b>
+                {assignStatus.vehicle_plate || assignStatus.vehicle_id || "—"}
+              </b>{" "}
+              | Driver ID: <b>{assignStatus.driver_id || "—"}</b>{" "}
+              {assignStatus.driver_name
+                ? `(${assignStatus.driver_name}${
+                    assignStatus.driver_email
+                      ? ` · ${assignStatus.driver_email}`
+                      : ""
+                  })`
+                : ""}
+              {"  | "}
+              Status:{" "}
+              <b>
+                {(assignStatus.status || "unknown").toUpperCase()}
+              </b>
+              {typeof assignStatus.occupancy === "number" &&
+                typeof assignStatus.capacity === "number" && (
+                  <>
+                    {" "}
+                    · Occupancy:{" "}
+                    <b>
+                      {assignStatus.occupancy}/{assignStatus.capacity}
+                    </b>
+                  </>
+                )}
+              {typeof assignStatus.lat === "number" &&
+                typeof assignStatus.lon === "number" && (
+                  <>
+                    {" "}
+                    · Location:{" "}
+                    <span>
+                      {assignStatus.lat.toFixed(5)},{" "}
+                      {assignStatus.lon.toFixed(5)}
+                    </span>
+                  </>
+                )}
+            </span>
+          )}
         </div>
       </div>
 

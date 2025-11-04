@@ -109,6 +109,15 @@ export const fetchVehicles = async (): Promise<Array<any>> => {
   return [];
 };
 
+// ✅ NEW: Update capacity
+export const updateVehicleCapacity = async (
+  id: string,
+  capacity: number
+): Promise<void> => {
+  await api.patch(`/vehicle/${id}/capacity`, { capacity });
+};
+
+
 // ==========================================================
 // 📊 REPORTS
 // ==========================================================
