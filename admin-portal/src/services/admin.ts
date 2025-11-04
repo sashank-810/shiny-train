@@ -3,17 +3,33 @@ import axios from "axios";
 // ==========================================================
 // 🌐 BASE API CONFIG
 // ==========================================================
-// Use your ngrok https URL or backend URL.
-// Example below keeps your ngrok; change if needed.
-const API = import.meta.env.VITE_API_BASE || "https://derick-unmentionable-overdistantly.ngrok-free.dev";
+//
+// Priority:
+//   1. VITE_API_BASE        (env override from .env / .env.local)
+//   2. fallback: http://localhost:5001
+//
+// This stops defaulting to the old ngrok URL, so the admin
+// portal talks to your local backend by default.
+//
+const ENV_BASE =
+  (import.meta as any)?.env?.VITE_API_BASE &&
+  String((import.meta as any).env.VITE_API_BASE).trim();
+
+const DEFAULT_LOCAL = "http://localhost:5001";
+
+const API = ENV_BASE && ENV_BASE.length > 0 ? ENV_BASE : DEFAULT_LOCAL;
+
+// Detect if we're actually talking to a ngrok URL
+const IS_NGROK = /ngrok/i.test(API);
+
+console.log("[Admin API] baseURL =", API);
 
 const api = axios.create({
   baseURL: API,
-  // Send the special header so ngrok doesn't block preflight,
-  // and so backend sees the same header and echoes it for CORS.
+  // Send the special header so ngrok doesn't block preflight (harmless for localhost)
   headers: {
     "Content-Type": "application/json",
-    "ngrok-skip-browser-warning": "true",
+    ...(IS_NGROK ? { "ngrok-skip-browser-warning": "true" } : {}),
   },
   withCredentials: false,
 });
@@ -37,9 +53,9 @@ api.interceptors.request.use((config) => {
     sessionStorage.getItem("admin_token");
   if (token) {
     config.headers = config.headers || {};
-    config.headers.Authorization = `Bearer ${token}`;
+    (config.headers as any).Authorization = `Bearer ${token}`;
   }
-  // Ensure the ngrok header is *always* present:
+  // Ensure the ngrok header is *always* present (doesn't hurt localhost)
   (config.headers as any)["ngrok-skip-browser-warning"] = "true";
   return config;
 });
@@ -53,7 +69,9 @@ export const adminLogin = (payload: { email: string; password: string }) =>
 // ==========================================================
 // 🧑‍✈️ DRIVERS
 // ==========================================================
-export const fetchDrivers = async (): Promise<Array<{id:string; name?:string; email?:string}>> => {
+export const fetchDrivers = async (): Promise<
+  Array<{ id: string; name?: string; email?: string }>
+> => {
   const res = await api.get("/admin/drivers");
   const raw = res.data;
   if (Array.isArray(raw)) return raw;

@@ -1,3 +1,4 @@
+// admin-portal/src/components/RouteMapEditor.tsx
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   MapContainer,
@@ -11,7 +12,7 @@ import {
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
 
-// ---------- Inline SVG icons (no asset paths; fixes 'Mark' text issue) ----------
+// ---------- Inline SVG icons ----------
 const stopSvg =
   'data:image/svg+xml;utf8,' +
   encodeURIComponent(
@@ -77,7 +78,7 @@ type Vehicle = {
   capacity?: number;
 };
 
-// ---------- Small map controller hook ----------
+// ---------- Helpers ----------
 function useMapController() {
   const map = useMap();
   return {
@@ -89,26 +90,30 @@ function useMapController() {
       const b = L.latLngBounds(latlngs as any);
       map.fitBounds(b.pad(0.12));
     },
+    onUserInteract(cb: () => void) {
+      map.on("zoomstart", cb);
+      map.on("movestart", cb);
+      return () => {
+        map.off("zoomstart", cb);
+        map.off("movestart", cb);
+      };
+    },
   };
 }
 
+function hashStops(stops: Stop[]) {
+  return stops.map((s) => `${s.location.latitude.toFixed(6)},${s.location.longitude.toFixed(6)}`).join("|");
+}
+
 export default function RouteMapEditor(props: {
-  // editable route
   stops: Stop[];
   primaryColor?: string;
-
-  // other route polylines (faint)
   overlays?: OverlayRoute[];
-
-  // live vehicles for selected line & direction
   vehicles?: Vehicle[];
-
-  // map interactions
   onMapClick(lat: number, lon: number): void;
-  onMarkerMove?(stop_id: string, lat: number, lon: number): void; // kept for compatibility (not used)
+  onMarkerMove?(stop_id: string, lat: number, lon: number): void; // not used but kept for compatibility
   onRenameStop(stop_id: string): void;
   onDeleteStop(stop_id: string): void;
-
   loading?: boolean;
 }) {
   const {
@@ -122,27 +127,51 @@ export default function RouteMapEditor(props: {
     loading,
   } = props;
 
-  // ----- Compute sensible center -----
-  const center = useMemo<[number, number]>(() => {
+  // ----- Initial center (uncontrolled after mount) -----
+  const initialCenter = useMemo<[number, number]>(() => {
     if (stops.length) return [stops[0].location.latitude, stops[0].location.longitude];
     const ov = overlays.find((o) => o.to.length);
     if (ov) return [ov.to[0].location.latitude, ov.to[0].location.longitude];
     return [12.9716, 77.5946]; // Bengaluru fallback
-  }, [stops, overlays]);
+  }, []); // compute once
 
-  // ----- Fit on stops change -----
+  // ----- Pause auto-fit when user interacts -----
+  const userTouchedRef = useRef(false);
+  const unpauseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const prevStopsHashRef = useRef<string>("");
+
+  const Controller: React.FC = () => {
+    const ctl = useMapController();
+    useEffect(() => {
+      const off = ctl.onUserInteract(() => {
+        userTouchedRef.current = true;
+        if (unpauseTimerRef.current) clearTimeout(unpauseTimerRef.current);
+        unpauseTimerRef.current = setTimeout(() => {
+          userTouchedRef.current = false;
+        }, 15000);
+      });
+      return off;
+    }, []);
+    return null;
+  };
+
+  // ----- Auto-fit only when stops actually change & user not interacting -----
   const FitOnStops: React.FC = () => {
     const ctl = useMapController();
     useEffect(() => {
-      const latlngs = stops.map((s) => [s.location.latitude, s.location.longitude]) as [number, number][];
-      if (latlngs.length >= 2) ctl.fitBounds(latlngs);
+      const h = hashStops(stops);
+      const changed = h !== prevStopsHashRef.current;
+      if (changed && !userTouchedRef.current) {
+        const latlngs = stops.map((s) => [s.location.latitude, s.location.longitude]) as [number, number][];
+        if (latlngs.length >= 2) ctl.fitBounds(latlngs);
+      }
+      if (changed) prevStopsHashRef.current = h;
     }, [stops]);
     return null;
   };
 
   // ----- Click to add: show temp marker with confirm -----
   const [temp, setTemp] = useState<{ lat: number; lon: number } | null>(null);
-
   const ClickCatcher = () => {
     useMapEvents({
       click(e) {
@@ -154,7 +183,7 @@ export default function RouteMapEditor(props: {
 
   // ----- Search by name → center and drop temp marker -----
   const controllerRef = useRef<ReturnType<typeof useMapController> | null>(null);
-  const Controller = () => {
+  const GrabController = () => {
     controllerRef.current = useMapController() as any;
     return null;
   };
@@ -167,9 +196,7 @@ export default function RouteMapEditor(props: {
     if (!query) return;
     setSearchBusy(true);
     try {
-      const url = `https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(
-        query
-      )}&limit=1`;
+      const url = `https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(query)}&limit=1`;
       const res = await fetch(url, { headers: { "Accept-Language": "en" } });
       const data = (await res.json()) as Array<any>;
       if (data[0]) {
@@ -216,13 +243,15 @@ export default function RouteMapEditor(props: {
         </button>
       </form>
 
-      <MapContainer center={center as any} zoom={14} style={{ width: "100%", height: "100%" }} scrollWheelZoom>
+      {/* NOTE: pass center/zoom once; don't control afterwards */}
+      <MapContainer center={initialCenter as any} zoom={14} style={{ width: "100%", height: "100%" }} scrollWheelZoom>
         <TileLayer
           attribution='&copy; OpenStreetMap contributors'
           url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
         />
-        <Controller />
+        <GrabController />
         <ClickCatcher />
+        <Controller />
         <FitOnStops />
 
         {/* Faint overlays for other lines */}
@@ -245,7 +274,7 @@ export default function RouteMapEditor(props: {
           <Polyline positions={latlngs(stops) as any} pathOptions={{ color: primaryColor, weight: 5, opacity: 0.95 }} />
         )}
 
-        {/* Route stop markers (non-draggable) */}
+        {/* Route stop markers (non-draggable) with right-click confirmation */}
         {stops.map((s) => {
           const pos: [number, number] = [s.location.latitude, s.location.longitude];
           return (
@@ -255,18 +284,46 @@ export default function RouteMapEditor(props: {
               icon={stopIcon}
               eventHandlers={{
                 click: () => onRenameStop(s.stop_id!),
-                contextmenu: () => onDeleteStop(s.stop_id!),
+                contextmenu: (e) => {
+                  // ✅ Confirm before deleting
+                  e.originalEvent?.preventDefault();
+                  e.originalEvent?.stopPropagation();
+                  const ok = window.confirm(`Delete stop "${s.stop_name}"? This cannot be undone.`);
+                  if (ok) {
+                    onDeleteStop(s.stop_id!);
+                  }
+                },
               }}
             >
               <Popup>
-                <div style={{ minWidth: 160 }}>
+                <div
+                  style={{ minWidth: 160 }}
+                  onClick={(e) => e.stopPropagation()} // prevent bubbling to map
+                >
                   <div style={{ fontWeight: 700, marginBottom: 6 }}>{s.stop_name}</div>
                   <div style={{ fontSize: 12, color: "#444" }}>
                     {s.location.latitude.toFixed(5)}, {s.location.longitude.toFixed(5)}
                   </div>
                   <div style={{ marginTop: 8, display: "flex", gap: 8 }}>
-                    <button className="btn xs" onClick={() => onRenameStop(s.stop_id!)}>Rename</button>
-                    <button className="btn xs danger" onClick={() => onDeleteStop(s.stop_id!)}>Delete</button>
+                    <button
+                      className="btn xs"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onRenameStop(s.stop_id!);
+                      }}
+                    >
+                      Rename
+                    </button>
+                    <button
+                      className="btn xs danger"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        const ok = window.confirm(`Delete stop "${s.stop_name}"? This cannot be undone.`);
+                        if (ok) onDeleteStop(s.stop_id!);
+                      }}
+                    >
+                      Delete
+                    </button>
                   </div>
                 </div>
               </Popup>
@@ -278,7 +335,10 @@ export default function RouteMapEditor(props: {
         {temp && (
           <Marker position={[temp.lat, temp.lon]} icon={tempIcon}>
             <Popup>
-              <div style={{ minWidth: 160 }}>
+              <div
+                style={{ minWidth: 160 }}
+                onClick={(e) => e.stopPropagation()} // ✅ prevent map click beneath popup
+              >
                 <div style={{ fontWeight: 700, marginBottom: 6 }}>Add this as a stop?</div>
                 <div style={{ fontSize: 12, color: "#444" }}>
                   {temp.lat.toFixed(5)}, {temp.lon.toFixed(5)}
@@ -286,14 +346,21 @@ export default function RouteMapEditor(props: {
                 <div style={{ marginTop: 8, display: "flex", gap: 8 }}>
                   <button
                     className="btn xs primary"
-                    onClick={() => {
+                    onClick={(e) => {
+                      e.stopPropagation();
                       onMapClick(temp.lat, temp.lon);
                       setTemp(null);
                     }}
                   >
                     Yes
                   </button>
-                  <button className="btn xs" onClick={() => setTemp(null)}>
+                  <button
+                    className="btn xs"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setTemp(null);
+                    }}
+                  >
                     No
                   </button>
                 </div>
@@ -303,24 +370,26 @@ export default function RouteMapEditor(props: {
         )}
 
         {/* Live vehicles for this line & direction */}
-        {vehicles.map((v) => (
-          <Marker key={v.id} position={[v.lat, v.lon]} icon={vehicleIcon}>
-            <Popup>
-              <div style={{ minWidth: 180 }}>
-                <div style={{ fontWeight: 700, marginBottom: 4 }}>Transvahan</div>
-                <div style={{ fontSize: 12, color: "#444" }}>
-                  Status: <b>{(v.status || "unknown").toUpperCase()}</b>
+        {vehicles.map((v) =>
+          Number.isFinite(v.lat) && Number.isFinite(v.lon) ? (
+            <Marker key={v.id} position={[v.lat, v.lon]} icon={vehicleIcon}>
+              <Popup>
+                <div style={{ minWidth: 180 }}>
+                  <div style={{ fontWeight: 700, marginBottom: 4 }}>Transvahan</div>
+                  <div style={{ fontSize: 12, color: "#444" }}>
+                    Status: <b>{(v.status || "unknown").toUpperCase()}</b>
+                  </div>
+                  <div style={{ fontSize: 12, color: "#444" }}>
+                    Direction: <b>{v.direction}</b>
+                  </div>
+                  <div style={{ fontSize: 12, color: "#444" }}>
+                    Occupancy: <b>{v.occupancy ?? 0}/{v.capacity ?? 0}</b>
+                  </div>
                 </div>
-                <div style={{ fontSize: 12, color: "#444" }}>
-                  Direction: <b>{v.direction}</b>
-                </div>
-                <div style={{ fontSize: 12, color: "#444" }}>
-                  Occupancy: <b>{v.occupancy ?? 0}/{v.capacity ?? 0}</b>
-                </div>
-              </div>
-            </Popup>
-          </Marker>
-        ))}
+              </Popup>
+            </Marker>
+          ) : null
+        )}
       </MapContainer>
 
       {loading && <div className="map-loading">Loading…</div>}

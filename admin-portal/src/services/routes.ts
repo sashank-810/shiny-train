@@ -30,6 +30,57 @@ export async function deleteRoute(id: string) {
   return res.data;
 }
 
+/**
+ * ✅ Add a single stop on the backend
+ * POST /routes/:routeId/stops
+ */
+export async function addStop(
+  routeId: string,
+  payload: {
+    direction: "to" | "fro";
+    stop_name: string;
+    latitude: number;
+    longitude: number;
+  }
+) {
+  const res = await api.post(`/routes/${routeId}/stops`, payload);
+  return res.data;
+}
+
+/**
+ * ✅ Update a single stop (rename / move / reposition) on the backend
+ * PUT /routes/:routeId/stops/:stopId
+ */
+export async function updateStop(
+  routeId: string,
+  stopId: string,
+  payload: Partial<{
+    direction: "to" | "fro";
+    stop_name: string;
+    latitude: number;
+    longitude: number;
+    sequence: number;
+  }>
+) {
+  const res = await api.put(`/routes/${routeId}/stops/${stopId}`, payload);
+  return res.data;
+}
+
+/**
+ * ✅ Delete a single stop on the backend
+ * DELETE /routes/:routeId/stops/:stopId?direction=to|fro
+ */
+export async function deleteStop(
+  routeId: string,
+  stopId: string,
+  direction: "to" | "fro"
+) {
+  const res = await api.delete(`/routes/${routeId}/stops/${stopId}`, {
+    params: { direction },
+  });
+  return res.data;
+}
+
 export async function geocodeName(q: string) {
   if (!q || !q.trim()) return [];
   const url = `https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(

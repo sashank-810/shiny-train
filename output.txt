@@ -1,11 +1,13 @@
 .
 ├── admin-portal
 │   ├── index.html
-│   ├── package-lock.json
 │   ├── package.json
+│   ├── package-lock.json
 │   ├── src
 │   │   ├── App.tsx
 │   │   ├── components
+│   │   │   ├── DemandLegend.tsx
+│   │   │   ├── DemandTick.tsx
 │   │   │   ├── RouteMapEditor.tsx
 │   │   │   ├── sidebar.tsx
 │   │   │   ├── topbar.tsx
@@ -36,16 +38,17 @@
 │   └── vite.config.ts
 ├── backend
 │   ├── create-ethereal.js
-│   ├── fir-transvahan-firebase-adminsdk-fbsvc-e54849a5ca.json
 │   ├── firestore-debug.log
+│   ├── fir-transvahan-firebase-adminsdk-fbsvc-e54849a5ca.json
 │   ├── midterm-transvahan-firebase-adminsdk-fbsvc-f78f96cb89.json
-│   ├── package-lock.json
 │   ├── package.json
+│   ├── package-lock.json
 │   ├── seedAdmin.js
 │   ├── seedRoutes.js
 │   ├── src
 │   │   ├── controllers
-│   │   │   └── admincontroller.js
+│   │   │   ├── admincontroller.js
+│   │   │   └── tripController.js
 │   │   ├── index.js
 │   │   ├── middleware
 │   │   │   └── auth.js
@@ -71,6 +74,33 @@
 │   │       ├── geo.js
 │   │       └── mailer.js
 │   └── updated_routes2.json
+├── cloud-chat
+│   ├── backend
+│   │   ├── clear_db.js
+│   │   ├── index.js
+│   │   ├── package.json
+│   │   └── package-lock.json
+│   ├── eslint.config.js
+│   ├── index.html
+│   ├── package.json
+│   ├── package-lock.json
+│   ├── public
+│   │   └── vite.svg
+│   ├── README.md
+│   ├── src
+│   │   ├── App.css
+│   │   ├── App.jsx
+│   │   ├── assets
+│   │   │   └── react.svg
+│   │   ├── ChatUI.css
+│   │   ├── ChatUI.jsx
+│   │   ├── index.css
+│   │   ├── Login.css
+│   │   ├── Login.jsx
+│   │   ├── main.jsx
+│   │   ├── Signup.css
+│   │   └── Signup.jsx
+│   └── vite.config.js
 ├── db
 │   ├── firestore_schema.yaml
 │   ├── rtdb_schema.json
@@ -99,8 +129,8 @@
 ├── firestore-debug.log
 ├── firestore.rules
 ├── output.txt
-├── package-lock.json
 ├── package.json
+├── package-lock.json
 ├── readme.md
 ├── transvahan-eta
 │   ├── configs
@@ -108,16 +138,19 @@
 │   │   └── train.yaml
 │   ├── data
 │   │   └── readme.md
+│   ├── outputs
+│   │   ├── checkpoints
+│   │   └── exports
 │   ├── scripts
 │   │   ├── export_onnx.sh
 │   │   ├── prepare_training_data.py
 │   │   └── run_train.sh
 │   └── src
 │       ├── featurizer
-│       │   ├── __init__.py
 │       │   ├── bucketizers.py
 │       │   ├── build_feature_spec.py
-│       │   └── geohash_hashing.py
+│       │   ├── geohash_hashing.py
+│       │   └── __init__.py
 │       ├── model
 │       │   ├── deepr_eta.py
 │       │   ├── export.py
@@ -131,8 +164,8 @@
     ├── app.config.ts
     ├── App.tsx
     ├── babel.config.js
-    ├── package-lock.json
     ├── package.json
+    ├── package-lock.json
     ├── src
     │   ├── api
     │   │   ├── alerts-utils.ts
@@ -148,6 +181,7 @@
     │   │   ├── authContext.tsx
     │   │   └── authService.ts
     │   ├── components
+    │   │   ├── DemandIndicator.tsx
     │   │   ├── ErrorState.tsx
     │   │   ├── Loading.tsx
     │   │   ├── MapShuttleMarker.tsx
@@ -160,10 +194,10 @@
     │   ├── screens
     │   │   ├── AuthPortal.tsx
     │   │   ├── DriverAlertsTab.tsx
-    │   │   ├── DriverDashboard.tsx
     │   │   ├── DriverDashboardTab.tsx
-    │   │   ├── DriverLogin.tsx
+    │   │   ├── DriverDashboard.tsx
     │   │   ├── DriverLoginScreen.tsx
+    │   │   ├── DriverLogin.tsx
     │   │   ├── DriverMapTab.tsx
     │   │   ├── DriverOccupancyTab.tsx
     │   │   ├── FeedbackScreen.tsx
@@ -191,4 +225,4 @@
     │       └── time.ts
     └── tsconfig.json
 
-45 directories, 174 files
+48 directories, 178 files

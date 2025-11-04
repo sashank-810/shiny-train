@@ -1,6 +1,6 @@
 /**
  * backend/src/index.js
- * WebSocket auth-first + Direction-aware broadcast + robust CORS for ngrok
+ * WebSocket auth-first + Direction-aware broadcast + rock-solid CORS for ngrok + localhost
  */
 import express from "express";
 import admin from "firebase-admin";
@@ -64,15 +64,51 @@ initFirebase();
 const db = admin.firestore();
 
 // ----------------------------------------------------------------------------
+// Express app
+// ----------------------------------------------------------------------------
 const app = express();
+app.set("trust proxy", true); // for ngrok / x-forwarded-*
 
-const corsOptions = {
-  origin: (origin, cb) => cb(null, true),
-  credentials: true,
-  methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-  allowedHeaders: ["Content-Type", "Authorization", "ngrok-skip-browser-warning", "X-Requested-With"],
-};
+// ----- CORS allow-list -----
+const ORIGIN_WHITELIST = [
+  "http://localhost:3001",
+  "http://127.0.0.1:3001",
+  "http://localhost:5173",
+  "http://127.0.0.1:5173",
+];
+const NGROK_RE = /^https:\/\/[a-z0-9-]+\.ngrok(?:-free)?\.dev$|^https:\/\/[a-z0-9-]+\.ngrok\.io$/i;
 
+function isAllowedOrigin(origin) {
+  if (!origin) return true; // curl/postman/same-origin
+  if (ORIGIN_WHITELIST.includes(origin)) return true;
+  if (NGROK_RE.test(origin)) return true;
+  return false;
+}
+
+// ----- Absolute first: universal CORS responder (handles OPTIONS quickly) -----
+app.use((req, res, next) => {
+  const origin = req.headers.origin;
+  if (isAllowedOrigin(origin)) {
+    res.setHeader("Access-Control-Allow-Origin", origin || "*");
+    res.setHeader("Vary", "Origin");
+    res.setHeader("Access-Control-Allow-Credentials", "true");
+  }
+
+  if (req.method === "OPTIONS") {
+    // Echo back requested method/headers so the browser is happy
+    const reqMethod = req.headers["access-control-request-method"] || "GET,POST,PUT,PATCH,DELETE,OPTIONS";
+    const reqHeaders =
+      req.headers["access-control-request-headers"] ||
+      "Content-Type, Authorization, ngrok-skip-browser-warning, X-Requested-With";
+
+    res.setHeader("Access-Control-Allow-Methods", reqMethod);
+    res.setHeader("Access-Control-Allow-Headers", reqHeaders);
+    return res.sendStatus(isAllowedOrigin(origin) ? 204 : 403);
+  }
+  next();
+});
+
+// Keep ngrok banner suppressed
 app.use((req, res, next) => {
   if (req.headers["ngrok-skip-browser-warning"] === undefined) {
     req.headers["ngrok-skip-browser-warning"] = "true";
@@ -81,12 +117,27 @@ app.use((req, res, next) => {
   next();
 });
 
-app.use(cors(corsOptions));
+// (Optional) cors package — reflect origin for non-OPTIONS too
+app.use(
+  cors({
+    origin(origin, cb) {
+      if (isAllowedOrigin(origin)) return cb(null, true);
+      return cb(new Error("CORS: origin not allowed"));
+    },
+    credentials: true,
+  })
+);
+
 app.use(express.json({ limit: "1mb" }));
 
-// Public/Protected routers that don't need wss
+// ---------------- Routes that don't need wss ----------------
 app.use("/auth", authRoutes(db));
+
+// Public read-only alias for vehicles (admin map polling)
+app.use("/vehicles", vehicleRoutes(db));
+// Auth-protected vehicle write endpoints
 app.use("/vehicle", authenticate, vehicleRoutes(db));
+
 app.use("/routes", routeRoutes(db));
 app.use("/stops", routeRoutes(db)); // legacy fallback
 app.use("/feedback", authenticate, feedbackRoutes(db));
@@ -140,7 +191,6 @@ wss.on("connection", (ws, req) => {
   let authTimer = null;
   let authenticated = false;
 
-  // TTL for demand signals mirrored to vehicle doc
   const DEMAND_TTL_MS = 8 * 60 * 1000;
 
   const startBroadcast = () => {
@@ -160,7 +210,6 @@ wss.on("connection", (ws, req) => {
         snapshot.forEach((doc) => {
           const v = doc.data();
 
-          // Compute demand flag with TTL
           const demandTs = Number(v.demand_ts || 0);
           const demandActive = !!v.demand_high && demandTs && (now - demandTs) < DEMAND_TTL_MS;
 
@@ -169,8 +218,8 @@ wss.on("connection", (ws, req) => {
             vehicle_id: v.plateNo ?? v.vehicle_id ?? doc.id,
             route_id: v.currentRoute ?? "unknown",
             direction: v.direction ?? "to",
-            lat: v.location?.lat ?? 0,
-            lng: v.location?.lng ?? 0,
+            lat: v.location?.lat ?? v.location?.latitude ?? 0,
+            lng: v.location?.lng ?? v.location?.longitude ?? 0,
             occupancy: v.occupancy ?? 0,
             capacity: v.capacity ?? 4,
             vacant: (v.capacity ?? 4) - (v.occupancy ?? 0),
@@ -178,7 +227,7 @@ wss.on("connection", (ws, req) => {
             updated_at: v.location?.timestamp
               ? new Date(v.location.timestamp).toISOString()
               : new Date().toISOString(),
-            demand_high: demandActive, // ✅ TTL-aware
+            demand_high: demandActive,
           };
 
           if (ws.readyState === ws.OPEN) {
@@ -240,7 +289,7 @@ wss.on("connection", (ws, req) => {
   });
 });
 
-// Mount routes that need access to wss
+// Routes needing wss
 app.use("/driver", driverRoutes(db, wss));
 app.use("/alerts", alertsRoutes(db, wss));
 app.use("/stops", stopsRoutes());
