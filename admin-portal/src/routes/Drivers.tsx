@@ -1,5 +1,12 @@
+// admin-portal/src/routes/Drivers.tsx
 import React, { useEffect, useState } from "react";
-import { fetchDrivers, createDriver, deleteDriver, updateDriver, setAuthToken } from "../services/admin";
+import {
+  fetchDrivers,
+  createDriver,
+  deleteDriver,
+  updateDriver, // kept for future use
+  setAuthToken,
+} from "../services/admin";
 import { useAuth } from "../context/AuthContext";
 
 type Driver = { id: string; name?: string; email?: string };
@@ -9,51 +16,90 @@ export default function Drivers() {
   const [form, setForm] = useState({ name: "", email: "", password: "" });
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
   const { token } = useAuth();
 
+  // --------------------------------------------------
+  // Load drivers whenever we have / change admin token
+  // --------------------------------------------------
   useEffect(() => {
-    if (token) setAuthToken(token);
-    load();
-    // eslint-disable-next-line
+    if (token) {
+      setAuthToken(token);
+    }
+    loadDrivers();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token]);
 
-  const load = async () => {
+  const loadDrivers = async () => {
+    console.log("[Drivers] loading…");
     try {
       setLoading(true);
       setError(null);
-      const list = await fetchDrivers(); // ✅ now returns an array
-      setDrivers(Array.isArray(list) ? list : []);
+
+      const list = await fetchDrivers();
+      console.log("[Drivers] fetched:", list);
+
+      setDrivers(Array.isArray(list) ? (list as Driver[]) : []);
     } catch (err: any) {
-      console.error(err);
+      console.error("[Drivers] fetch error:", err);
       setDrivers([]);
-      setError(err?.response?.data?.error || err?.message || "Failed to fetch drivers");
+      setError(
+        err?.response?.data?.error ||
+          err?.message ||
+          "Failed to fetch drivers"
+      );
     } finally {
       setLoading(false);
     }
   };
 
   const handleCreate = async () => {
-    if (!form.name || !form.email || !form.password) return alert("Fill all fields");
+    const { name, email, password } = form;
+    if (!name.trim() || !email.trim() || !password.trim()) {
+      alert("Fill name, email and password.");
+      return;
+    }
+
     try {
       setLoading(true);
-      await createDriver(form);
+      setError(null);
+
+      await createDriver({
+        name: name.trim(),
+        email: email.trim(),
+        password: password.trim(),
+      });
+
       setForm({ name: "", email: "", password: "" });
-      await load();
+      await loadDrivers();
     } catch (err: any) {
-      alert(err?.response?.data?.error || "Create failed");
+      console.error("[Drivers] create error:", err);
+      alert(
+        err?.response?.data?.error ||
+          err?.message ||
+          "Failed to create driver"
+      );
     } finally {
       setLoading(false);
     }
   };
 
   const handleDelete = async (id: string) => {
-    if (!confirm("Delete driver?")) return;
+    if (!window.confirm("Delete driver? This cannot be undone.")) return;
+
     try {
       setLoading(true);
+      setError(null);
+
       await deleteDriver(id);
-      await load();
+      await loadDrivers();
     } catch (err: any) {
-      alert(err?.response?.data?.error || "Delete failed");
+      console.error("[Drivers] delete error:", err);
+      alert(
+        err?.response?.data?.error ||
+          err?.message ||
+          "Failed to delete driver"
+      );
     } finally {
       setLoading(false);
     }
@@ -63,7 +109,8 @@ export default function Drivers() {
     <div>
       <h2>Manage Drivers</h2>
 
-      <div className="card form-row">
+      {/* Create form */}
+      <div className="card form-row" style={{ marginBottom: 16 }}>
         <input
           placeholder="Name"
           value={form.name}
@@ -76,7 +123,7 @@ export default function Drivers() {
         />
         <input
           placeholder="Password"
-          type="password"          // 🔒 was plain input; keep features but safer UX
+          type="password"
           value={form.password}
           onChange={(e) => setForm({ ...form, password: e.target.value })}
         />
@@ -85,31 +132,45 @@ export default function Drivers() {
         </button>
       </div>
 
+      {/* List */}
       <div className="card">
         <h3>Drivers</h3>
-        {error && <p style={{ color: "#ef4444" }}>Error: {error}</p>}
+
+        {error && (
+          <p style={{ color: "#ef4444", marginBottom: 8 }}>Error: {error}</p>
+        )}
+
         {loading ? (
           <p>Loading…</p>
+        ) : !drivers.length ? (
+          <p>No drivers found.</p>
         ) : (
           <table className="table">
             <thead>
-              <tr><th>Name</th><th>Email</th><th>Actions</th></tr>
+              <tr>
+                <th>ID</th>
+                <th>Name</th>
+                <th>Email</th>
+                <th style={{ width: 120 }}>Actions</th>
+              </tr>
             </thead>
             <tbody>
-              {(drivers || []).map((d) => (
+              {drivers.map((d) => (
                 <tr key={d.id || d.email}>
+                  <td>{d.id}</td>
                   <td>{d.name ?? "—"}</td>
                   <td>{d.email ?? "—"}</td>
                   <td>
-                    <button className="btn" onClick={() => handleDelete(d.id)}>
+                    <button
+                      className="btn danger"
+                      onClick={() => handleDelete(d.id)}
+                      disabled={loading}
+                    >
                       Remove
                     </button>
                   </td>
                 </tr>
               ))}
-              {!drivers?.length && !error && (
-                <tr><td colSpan={3}>No drivers found.</td></tr>
-              )}
             </tbody>
           </table>
         )}

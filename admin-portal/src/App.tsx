@@ -1,5 +1,10 @@
 import React from "react";
-import { BrowserRouter as Router, Routes, Route, Navigate } from "react-router-dom";
+import {
+  BrowserRouter as Router,
+  Routes,
+  Route,
+  Navigate,
+} from "react-router-dom";
 import Sidebar from "./components/sidebar";
 import Topbar from "./components/topbar";
 import Dashboard from "./routes/Dashboard";
@@ -16,10 +21,12 @@ import { useAuth } from "./context/AuthContext";
 export default function App() {
   const { token } = useAuth();
 
+  const isAuthed = !!token;
+
   return (
     <Router>
       <div className="app-shell">
-        {token ? (
+        {isAuthed ? (
           <>
             <Sidebar />
             <div className="main-area">

@@ -31,7 +31,7 @@ export async function deleteRoute(id: string) {
 }
 
 /**
- * ✅ Add a single stop on the backend
+ * Add a single stop on the backend
  * POST /routes/:routeId/stops
  */
 export async function addStop(
@@ -48,7 +48,7 @@ export async function addStop(
 }
 
 /**
- * ✅ Update a single stop (rename / move / reposition) on the backend
+ * Update a single stop (rename / move / reposition) on the backend
  * PUT /routes/:routeId/stops/:stopId
  */
 export async function updateStop(
@@ -67,7 +67,7 @@ export async function updateStop(
 }
 
 /**
- * ✅ Delete a single stop on the backend
+ * Delete a single stop on the backend
  * DELETE /routes/:routeId/stops/:stopId?direction=to|fro
  */
 export async function deleteStop(
@@ -81,13 +81,16 @@ export async function deleteStop(
   return res.data;
 }
 
+// OpenStreetMap geocoding helper
 export async function geocodeName(q: string) {
   if (!q || !q.trim()) return [];
   const url = `https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(
     q
   )}&limit=5&addressdetails=1`;
+
   const res = await fetch(url, { headers: { "Accept-Language": "en" } });
   const data = await res.json();
+
   return (Array.isArray(data) ? data : []).map((x: any) => ({
     display: x.display_name,
     lat: parseFloat(x.lat),

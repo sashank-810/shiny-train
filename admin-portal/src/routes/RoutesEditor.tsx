@@ -1,6 +1,8 @@
+// admin-portal/src/routes/RoutesEditor.tsx
 import React, { useEffect, useMemo, useState } from "react";
 import RouteMapEditor from "../components/RouteMapEditor";
 import VehicleLayer from "../components/VehicleLayer";
+import DemandLayer from "../components/DemandLayer";
 
 import {
   listRoutes,
@@ -121,9 +123,12 @@ export default function RoutesEditor() {
   >([]);
 
   const [liveVehicles, setLiveVehicles] = useState<any[]>([]);
+  const [demandPoints, setDemandPoints] = useState<any[]>([]);
 
   // assignment status for current route + direction
-  const [assignStatus, setAssignStatus] = useState<AssignmentStatus | null>(null);
+  const [assignStatus, setAssignStatus] = useState<AssignmentStatus | null>(
+    null
+  );
   const [assignLoading, setAssignLoading] = useState(false);
   const [assignError, setAssignError] = useState<string | null>(null);
 
@@ -203,7 +208,6 @@ export default function RoutesEditor() {
         if (cancelled) return;
 
         const list: Assignment[] = Array.isArray(assignments) ? assignments : [];
-        // pick the active assignment for this direction (at most one by design)
         const active = list.find(
           (a) =>
             a.route_id === selectedId &&
@@ -268,7 +272,11 @@ export default function RoutesEditor() {
   }, [selectedId, dir]);
 
   const currentStops = useMemo<Stop[]>(
-    () => (model?.directions?.[dir] || []).map((s, i) => ({ ...s, sequence: i })),
+    () =>
+      (model?.directions?.[dir] || []).map((s, i) => ({
+        ...s,
+        sequence: i,
+      })),
     [model, dir]
   );
 
@@ -292,14 +300,21 @@ export default function RoutesEditor() {
 
     setOverlays((o) => [
       ...o,
-      { id: created.id, name: trimmed, color: colorFor(created.id), to: [], fro: [] },
+      {
+        id: created.id,
+        name: trimmed,
+        color: colorFor(created.id),
+        to: [],
+        fro: [],
+      },
     ]);
     setDir("to");
   };
 
   const deleteLine = async () => {
     if (!model?.id) return;
-    if (!confirm(`Delete line "${model.route_name}"? This cannot be undone.`)) return;
+    if (!confirm(`Delete line "${model.route_name}"? This cannot be undone.`))
+      return;
     await apiDeleteRoute(model.id);
     const next = routes.filter((x) => x.id !== model.id);
     setRoutes(next);
@@ -422,7 +437,9 @@ export default function RoutesEditor() {
         await apiDeleteStop(model.id, stop_id, dir);
       } catch (err: any) {
         console.error("Delete stop error:", err);
-        alert(err?.response?.data?.error || "Failed to delete stop on server");
+        alert(
+          err?.response?.data?.error || "Failed to delete stop on server"
+        );
         return;
       }
 
@@ -478,7 +495,7 @@ export default function RoutesEditor() {
     }
 
     const routeId = model.id || selectedId;
-    if (!routeId) {
+       if (!routeId) {
       alert("Missing route id; cannot save.");
       return;
     }
@@ -549,9 +566,15 @@ export default function RoutesEditor() {
 
   const viewStops = useMemo<Stop[]>(() => {
     if (dir === "to")
-      return (model.directions.to || []).map((s, i) => ({ ...s, sequence: i }));
+      return (model.directions.to || []).map((s, i) => ({
+        ...s,
+        sequence: i,
+      }));
     if (autoReverse) return reverseStops(model.directions.to || []);
-    return (model.directions.fro || []).map((s, i) => ({ ...s, sequence: i }));
+    return (model.directions.fro || []).map((s, i) => ({
+      ...s,
+      sequence: i,
+    }));
   }, [dir, model, autoReverse]);
 
   const froReadonly = dir === "fro" && autoReverse;
@@ -641,9 +664,7 @@ export default function RoutesEditor() {
             fontSize: 13,
           }}
         >
-          <strong>
-            Assignment ({dir.toUpperCase()}):{" "}
-          </strong>
+          <strong>Assignment ({dir.toUpperCase()}): </strong>
           {assignLoading ? (
             <span>Loading…</span>
           ) : assignError ? (
@@ -704,11 +725,19 @@ export default function RoutesEditor() {
             onData={(rows) => setLiveVehicles(rows)}
           />
 
+          {/* High-demand points for selected line+direction */}
+          <DemandLayer
+            routeId={selectedId}
+            direction={dir}
+            onData={(points) => setDemandPoints(points)}
+          />
+
           <RouteMapEditor
             stops={viewStops}
             primaryColor={primaryColor}
             overlays={overlaysForMap}
             vehicles={liveVehicles}
+            demands={demandPoints}
             onMapClick={froReadonly ? () => {} : onAddStopAt}
             onMarkerMove={froReadonly ? () => {} : onMarkerMove}
             onRenameStop={froReadonly ? () => {} : onRenameStop}

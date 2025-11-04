@@ -1,3 +1,4 @@
+// admin-portal/src/components/RouteMapEditor.tsx
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   MapContainer,
@@ -45,6 +46,23 @@ const vehicleSvg =
     </svg>`
   );
 
+// High-demand “glow” pin
+const demandSvg =
+  "data:image/svg+xml;utf8," +
+  encodeURIComponent(
+    `<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="0 0 48 48">
+      <defs>
+        <radialGradient id="d" cx="0.5" cy="0.5" r="0.5">
+          <stop offset="0" stop-color="#f97316" stop-opacity="1"/>
+          <stop offset="1" stop-color="#ea580c" stop-opacity="0.15"/>
+        </radialGradient>
+      </defs>
+      <circle cx="24" cy="24" r="18" fill="url(#d)"/>
+      <circle cx="24" cy="24" r="7" fill="#ea580c" stroke="#fff" stroke-width="2"/>
+      <path d="M22 23h2v-5h2v7h-4z" fill="#fff"/>
+    </svg>`
+  );
+
 const stopIcon = L.icon({
   iconUrl: stopSvg,
   iconSize: [32, 32],
@@ -59,6 +77,11 @@ const vehicleIcon = L.icon({
   iconUrl: vehicleSvg,
   iconSize: [34, 34],
   iconAnchor: [17, 28],
+});
+const demandIcon = L.icon({
+  iconUrl: demandSvg,
+  iconSize: [40, 40],
+  iconAnchor: [20, 20],
 });
 
 // ---------- Types ----------
@@ -100,6 +123,18 @@ type Vehicle = {
   [k: string]: any;
 };
 
+type DemandPoint = {
+  id?: string;
+  route_id?: string;
+  direction?: "to" | "fro" | string;
+  vehicle_id?: string;
+  lat?: number;
+  lon?: number;
+  lng?: number;
+  ts?: number;
+  [k: string]: any;
+};
+
 // ---------- Helpers ----------
 function useMapController() {
   const map = useMap();
@@ -136,6 +171,7 @@ export default function RouteMapEditor(props: {
   primaryColor?: string;
   overlays?: OverlayRoute[];
   vehicles?: Vehicle[];
+  demands?: DemandPoint[]; // 🔥 new
   onMapClick(lat: number, lon: number): void;
   onMarkerMove?(stop_id: string, lat: number, lon: number): void; // not used but kept for compatibility
   onRenameStop(stop_id: string): void;
@@ -146,6 +182,7 @@ export default function RouteMapEditor(props: {
     stops,
     overlays = [],
     vehicles = [],
+    demands = [],
     primaryColor = "#2563eb",
     onMapClick,
     onRenameStop,
@@ -297,6 +334,49 @@ export default function RouteMapEditor(props: {
       } as Vehicle & { _lat: number; _lng: number };
     });
   }, [smoothedVehicles]);
+
+  // ---------- Normalize demand points ----------
+  const resolvedDemand = useMemo(() => {
+    return (demands || [])
+      .map((d) => {
+        const lat = Number(
+          typeof d.lat === "number" ? d.lat : undefined
+        );
+        const lon = Number(
+          typeof d.lon === "number"
+            ? d.lon
+            : typeof d.lng === "number"
+            ? d.lng
+            : undefined
+        );
+        if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null;
+
+        const id =
+          d.id ||
+          `${d.route_id || "route"}-${d.vehicle_id || "veh"}-${lat.toFixed(
+            5
+          )}-${lon.toFixed(5)}-${d.ts || ""}`;
+
+        return {
+          id,
+          lat,
+          lon,
+          route_id: d.route_id,
+          direction: d.direction,
+          vehicle_id: d.vehicle_id,
+          ts: d.ts,
+        };
+      })
+      .filter(Boolean) as {
+      id: string;
+      lat: number;
+      lon: number;
+      route_id?: string;
+      direction?: string;
+      vehicle_id?: string;
+      ts?: number;
+    }[];
+  }, [demands]);
 
   return (
     <div className="route-map-editor" style={{ position: "relative" }}>
@@ -567,6 +647,44 @@ export default function RouteMapEditor(props: {
             </Marker>
           );
         })}
+
+        {/* High-demand markers */}
+        {resolvedDemand.map((d) => (
+          <Marker key={d.id} position={[d.lat, d.lon]} icon={demandIcon}>
+            <Popup>
+              <div style={{ minWidth: 180 }}>
+                <div
+                  style={{
+                    fontWeight: 700,
+                    marginBottom: 4,
+                    color: "#ea580c",
+                  }}
+                >
+                  High demand
+                </div>
+                {d.vehicle_id && (
+                  <div style={{ fontSize: 12, color: "#444" }}>
+                    Vehicle: <b>{d.vehicle_id}</b>
+                  </div>
+                )}
+                {d.route_id && (
+                  <div style={{ fontSize: 12, color: "#444" }}>
+                    Route: <b>{d.route_id}</b>
+                  </div>
+                )}
+                {d.ts && (
+                  <div style={{ fontSize: 12, color: "#444" }}>
+                    Since:{" "}
+                    {new Date(d.ts).toLocaleTimeString(undefined, {
+                      hour: "2-digit",
+                      minute: "2-digit",
+                    })}
+                  </div>
+                )}
+              </div>
+            </Popup>
+          </Marker>
+        ))}
       </MapContainer>
 
       {loading && <div className="map-loading">Loading…</div>}

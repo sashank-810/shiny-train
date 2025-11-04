@@ -27,14 +27,27 @@ export default function driverRoutes(db, wss) {
     try {
       const { email, password } = req.body;
 
-      const snap = await db.collection("drivers").where("email", "==", email).limit(1).get();
-      if (snap.empty) return res.status(401).json({ error: "Driver not found" });
+      console.log("🟡 Driver login attempt:", email);
+
+      const snap = await db
+        .collection("drivers")
+        .where("email", "==", email)
+        .limit(1)
+        .get();
+
+      if (snap.empty) {
+        return res.status(401).json({ error: "Driver not found" });
+      }
 
       const d = snap.docs[0];
       const driver = d.data();
 
       const match = await bcrypt.compare(password, driver.password);
-      if (!match) return res.status(401).json({ error: "Invalid credentials" });
+      console.log("🔍 Password match result:", match);
+
+      if (!match) {
+        return res.status(401).json({ error: "Invalid credentials" });
+      }
 
       const token = jwt.sign(
         { id: d.id, email: driver.email, role: "driver" },
@@ -44,11 +57,17 @@ export default function driverRoutes(db, wss) {
 
       await d.ref.update({ lastLoginAt: new Date().toISOString() });
 
-      const vehicleSnap = await db.collection("vehicles").where("assignedTo", "==", driver.email).get();
+      const vehicleSnap = await db
+        .collection("vehicles")
+        .where("assignedTo", "==", driver.email)
+        .get();
+
       const assignedVehicles = vehicleSnap.docs.map((doc) => ({
         id: doc.id,
         ...doc.data(),
       }));
+
+      console.log("✅ Driver logged in successfully");
 
       res.json({
         token,
@@ -71,32 +90,56 @@ export default function driverRoutes(db, wss) {
   // ============================================================
   router.post("/telemetry", authenticate, async (req, res) => {
     try {
-      const { vehicleId, lat, lng, occupancy, status, route_id, direction } = req.body;
+      const { vehicleId, lat, lng, occupancy, status, route_id, direction } =
+        req.body;
       const driverEmail = req.user?.email;
 
-      if (!driverEmail) return res.status(401).json({ error: "Invalid driver token" });
-      if (!vehicleId || typeof lat !== "number" || typeof lng !== "number")
-        return res.status(400).json({ error: "vehicleId, lat, lng required" });
+      if (!driverEmail) {
+        return res.status(401).json({ error: "Invalid driver token" });
+      }
+      if (!vehicleId || typeof lat !== "number" || typeof lng !== "number") {
+        return res
+          .status(400)
+          .json({ error: "vehicleId, lat, lng required" });
+      }
 
       const vRef = db.collection("vehicles").doc(vehicleId);
+      const now = new Date();
+
       const update = {
         driverEmail,
         location: { lat, lng, timestamp: Date.now() },
-        occupancy: typeof occupancy === "number" ? occupancy : undefined,
         status: status || "active",
         currentRoute: route_id || null,
-        direction: direction || undefined,
-        updatedAt: new Date().toISOString(),
+        updatedAt: now.toISOString(),
       };
 
+      if (typeof occupancy === "number") {
+        update.occupancy = occupancy;
+      }
+      if (typeof direction === "string" && direction) {
+        update.direction = direction;
+      }
+
       await vRef.set(update, { merge: true });
+
       await db.collection("driver_activity").add({
-        driverEmail, vehicleId, lat, lng, occupancy, status, route_id,
+        driverEmail,
+        vehicleId,
+        lat,
+        lng,
+        occupancy,
+        status,
+        route_id,
         type: "telemetry",
-        createdAt: new Date().toISOString(),
+        createdAt: now.toISOString(),
       });
 
-      broadcastToAll({ type: "vehicle_update", data: { id: vehicleId, ...update } });
+      broadcastToAll({
+        type: "vehicle_update",
+        data: { id: vehicleId, ...update },
+      });
+
       res.json({ ok: true });
     } catch (err) {
       console.error("Telemetry error:", err);
@@ -112,9 +155,14 @@ export default function driverRoutes(db, wss) {
       const { vehicleId, delta } = req.body;
       const driverEmail = req.user?.email;
 
-      if (!driverEmail) return res.status(401).json({ error: "Invalid driver token" });
-      if (!vehicleId || typeof delta !== "number")
-        return res.status(400).json({ error: "vehicleId & delta required" });
+      if (!driverEmail) {
+        return res.status(401).json({ error: "Invalid driver token" });
+      }
+      if (!vehicleId || typeof delta !== "number") {
+        return res
+          .status(400)
+          .json({ error: "vehicleId & delta required" });
+      }
 
       const vRef = db.collection("vehicles").doc(vehicleId);
       let next = 0;
@@ -125,17 +173,29 @@ export default function driverRoutes(db, wss) {
         const current = doc.exists ? doc.data().occupancy || 0 : 0;
         capacity = doc.exists ? doc.data().capacity || 4 : 4;
         next = Math.min(Math.max(current + delta, 0), capacity);
-        tx.set(vRef, { occupancy: next, updatedAt: new Date().toISOString() }, { merge: true });
+        tx.set(
+          vRef,
+          { occupancy: next, updatedAt: new Date().toISOString() },
+          { merge: true }
+        );
       });
 
       await db.collection("driver_activity").add({
-        driverEmail, vehicleId, delta, type: "occupancy_change",
+        driverEmail,
+        vehicleId,
+        delta,
+        type: "occupancy_change",
         createdAt: new Date().toISOString(),
       });
 
       broadcastToAll({
         type: "vehicle_update",
-        data: { id: vehicleId, occupancy: next, capacity, updatedAt: new Date().toISOString() },
+        data: {
+          id: vehicleId,
+          occupancy: next,
+          capacity,
+          updatedAt: new Date().toISOString(),
+        },
       });
 
       res.json({ ok: true, occupancy: next, capacity });
@@ -147,8 +207,6 @@ export default function driverRoutes(db, wss) {
 
   // ============================================================
   // ✅ DRIVER → DEMAND SIGNAL (Protected)
-  //    Driver taps button "High demand here" (or clears it).
-  //    Stores TTL record in `demand_signals` and mirrors on vehicle doc.
   // ============================================================
   router.post("/demand", authenticate, async (req, res) => {
     try {
@@ -163,14 +221,24 @@ export default function driverRoutes(db, wss) {
       } = req.body;
 
       const driverEmail = req.user?.email;
-      if (!driverEmail) return res.status(401).json({ error: "Invalid driver token" });
+      if (!driverEmail) {
+        return res.status(401).json({ error: "Invalid driver token" });
+      }
 
-      if (!vehicle_id || !route_id || typeof lat !== "number" || typeof lon !== "number") {
-        return res.status(400).json({ error: "vehicle_id, route_id, lat, lon required" });
+      if (
+        !vehicle_id ||
+        !route_id ||
+        typeof lat !== "number" ||
+        typeof lon !== "number"
+      ) {
+        return res.status(400).json({
+          error: "vehicle_id, route_id, lat, lon required",
+        });
       }
 
       const now = Date.now();
       const ttlMs = 8 * 60 * 1000; // 8 minutes
+
       const signal = {
         vehicle_id,
         route_id: String(route_id),
@@ -187,15 +255,22 @@ export default function driverRoutes(db, wss) {
       // Write demand_signals
       await db.collection("demand_signals").add(signal);
 
-      // Mirror on vehicle doc (so clients without signals read still see it)
+      // Mirror on vehicle doc
       const vRef = db.collection("vehicles").doc(vehicle_id);
       await vRef.set(
-        { demand_high: !!high, demand_ts: now, updatedAt: new Date().toISOString() },
+        {
+          demand_high: !!high,
+          demand_ts: now,
+          updatedAt: new Date().toISOString(),
+        },
         { merge: true }
       );
 
       // Broadcast to WS clients
-      broadcastToAll({ type: "demand_update", data: { vehicle_id, demand_high: !!high, ts: now } });
+      broadcastToAll({
+        type: "demand_update",
+        data: { vehicle_id, demand_high: !!high, ts: now },
+      });
 
       res.json({ ok: true });
     } catch (err) {
@@ -207,27 +282,98 @@ export default function driverRoutes(db, wss) {
   // ============================================================
   // ✅ ACTIVE DEMAND FEED (Public/Lightweight)
   //    Returns active demand signals for a line+direction (within TTL)
+  //    NOTE: only one Firestore range filter (ts) → no composite index needed.
   // ============================================================
   router.get("/demand/active", async (req, res) => {
     try {
       const { route_id, direction } = req.query;
       const now = Date.now();
-      const since = now - 10 * 60 * 1000;
+      const since = now - 10 * 60 * 1000; // last 10 minutes
 
-      let q = db.collection("demand_signals").where("ts", ">=", since);
-      if (route_id) q = q.where("route_id", "==", String(route_id));
-      if (direction && (direction === "to" || direction === "fro")) {
-        q = q.where("direction", "==", direction);
-      }
+      // Only range filter on "ts" to avoid composite-index requirement
+      const snap = await db
+        .collection("demand_signals")
+        .where("ts", ">=", since)
+        .get();
 
-      const snap = await q.get();
-      const rows = snap.docs
+      let rows = snap.docs
         .map((d) => d.data())
         .filter((s) => s.expires_at > now && s.high);
+
+      if (route_id) {
+        rows = rows.filter(
+          (s) => String(s.route_id) === String(route_id)
+        );
+      }
+
+      if (direction && (direction === "to" || direction === "fro")) {
+        rows = rows.filter((s) => s.direction === direction);
+      }
 
       res.json(rows);
     } catch (err) {
       console.error("Active demand fetch error:", err);
+      res.status(500).json({ error: "Internal server error" });
+    }
+  });
+
+  // ============================================================
+  // ✅ TRIP START/STOP (Protected)  — used by DriverDashboardTab
+  // ============================================================
+  router.post("/trip", authenticate, async (req, res) => {
+    try {
+      const { vehicleId, action, route_id } = req.body;
+      const driverEmail = req.user?.email;
+
+      if (!driverEmail) {
+        return res.status(401).json({ error: "Invalid driver token" });
+      }
+      if (!vehicleId || !action) {
+        return res
+          .status(400)
+          .json({ error: "vehicleId & action required" });
+      }
+
+      const vRef = db.collection("vehicles").doc(vehicleId);
+      const now = new Date();
+
+      let status = "idle";
+      if (action === "start") status = "running";
+      else if (action === "stop") status = "idle";
+
+      await vRef.set(
+        {
+          driverEmail,
+          status,
+          currentRoute: route_id || null,
+          updatedAt: now.toISOString(),
+        },
+        { merge: true }
+      );
+
+      await db.collection("driver_activity").add({
+        driverEmail,
+        vehicleId,
+        route_id,
+        status,
+        type: "trip_control",
+        action,
+        createdAt: now.toISOString(),
+      });
+
+      broadcastToAll({
+        type: "vehicle_update",
+        data: {
+          id: vehicleId,
+          status,
+          currentRoute: route_id || null,
+          updatedAt: now.toISOString(),
+        },
+      });
+
+      res.json({ ok: true, status });
+    } catch (err) {
+      console.error("Trip control error:", err);
       res.status(500).json({ error: "Internal server error" });
     }
   });
@@ -240,30 +386,58 @@ export default function driverRoutes(db, wss) {
       const { vehicleId, lat, lng } = req.body;
       const driverEmail = req.user?.email;
 
-      if (!driverEmail) return res.status(401).json({ error: "Invalid driver token" });
-      if (!vehicleId || typeof lat !== "number" || typeof lng !== "number")
-        return res.status(400).json({ error: "vehicleId, lat, lng required" });
+      if (!driverEmail) {
+        return res.status(401).json({ error: "Invalid driver token" });
+      }
+      if (!vehicleId || typeof lat !== "number" || typeof lng !== "number") {
+        return res
+          .status(400)
+          .json({ error: "vehicleId, lat, lng required" });
+      }
 
       const vRef = db.collection("vehicles").doc(vehicleId);
       const vSnap = await vRef.get();
-      if (!vSnap.exists) return res.status(404).json({ error: "Vehicle not found" });
+      if (!vSnap.exists) {
+        return res.status(404).json({ error: "Vehicle not found" });
+      }
 
       const vehicle = vSnap.data();
       const routeId = vehicle.currentRoute || vehicle.assignedRouteId;
 
-      if (!routeId) return res.status(400).json({ error: "Vehicle has no route assigned" });
+      if (!routeId) {
+        return res
+          .status(400)
+          .json({ error: "Vehicle has no route assigned" });
+      }
 
       const routeSnap = await db.collection("routes").doc(routeId).get();
-      if (!routeSnap.exists) return res.status(404).json({ error: "Route not found" });
+      if (!routeSnap.exists) {
+        return res.status(404).json({ error: "Route not found" });
+      }
 
       const route = routeSnap.data();
       const toStops = route.directions?.to || [];
       const startStop = toStops[0];
       const endStop = toStops[toStops.length - 1];
-      if (!startStop || !endStop) return res.status(400).json({ error: "Incomplete route directions" });
 
-      const distToStart = haversine(lat, lng, startStop.location.latitude, startStop.location.longitude);
-      const distToEnd = haversine(lat, lng, endStop.location.latitude, endStop.location.longitude);
+      if (!startStop || !endStop) {
+        return res
+          .status(400)
+          .json({ error: "Incomplete route directions" });
+      }
+
+      const distToStart = haversine(
+        lat,
+        lng,
+        startStop.location.latitude,
+        startStop.location.longitude
+      );
+      const distToEnd = haversine(
+        lat,
+        lng,
+        endStop.location.latitude,
+        endStop.location.longitude
+      );
 
       const direction = distToStart <= distToEnd ? "to" : "fro";
       const now = new Date();
@@ -281,7 +455,13 @@ export default function driverRoutes(db, wss) {
       );
 
       await db.collection("driver_activity").add({
-        driverEmail, vehicleId, routeId, direction, lat, lng, status: "waiting",
+        driverEmail,
+        vehicleId,
+        routeId,
+        direction,
+        lat,
+        lng,
+        status: "waiting",
         type: "direction_detected",
         createdAt: now.toISOString(),
       });

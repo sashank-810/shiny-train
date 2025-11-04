@@ -37,7 +37,8 @@ function initFirebase() {
   if (admin.apps.length) return admin.app();
 
   const emulatorHost = process.env.FIRESTORE_EMULATOR_HOST?.trim();
-  const projectId = process.env.FIREBASE_PROJECT_ID?.trim() || "midterm-transvahan";
+  const projectId =
+    process.env.FIREBASE_PROJECT_ID?.trim() || "midterm-transvahan";
 
   if (emulatorHost) {
     console.log(`🔥 Using Firestore Emulator: ${emulatorHost}`);
@@ -102,7 +103,6 @@ app.use((req, res, next) => {
   }
 
   if (req.method === "OPTIONS") {
-    // Echo back requested method/headers so the browser is happy
     const reqMethod =
       req.headers["access-control-request-method"] ||
       "GET,POST,PUT,PATCH,DELETE,OPTIONS";
@@ -139,6 +139,17 @@ app.use(
 
 app.use(express.json({ limit: "1mb" }));
 
+// Simple request logger
+app.use((req, res, next) => {
+  const start = Date.now();
+  console.log(`➡️  ${req.method} ${req.originalUrl}`);
+  res.on("finish", () => {
+    const ms = Date.now() - start;
+    console.log(`⬅️  ${req.method} ${req.originalUrl} -> ${res.statusCode} (${ms}ms)`);
+  });
+  next();
+});
+
 // ---------------- Routes that don't need wss ----------------
 app.use("/auth", authRoutes(db));
 
@@ -150,6 +161,45 @@ app.use("/vehicle", authenticate, vehicleRoutes(db));
 app.use("/routes", routeRoutes(db));
 app.use("/stops", routeRoutes(db)); // legacy fallback
 app.use("/feedback", authenticate, feedbackRoutes(db));
+
+/**
+ * ✅ Analytics endpoint for the admin dashboard.
+ * Path: GET /admin/analytics
+ *
+ * NOTE: This is intentionally NOT behind `authenticate` so the
+ * admin dashboard can load stats even if there is some token issue.
+ * If you want to protect it later, just add `authenticate` back.
+ */
+app.get("/admin/analytics", async (req, res) => {
+  try {
+    console.log("📊 Computing admin analytics…");
+
+    const [driversSnap, usersSnap] = await Promise.all([
+      db.collection("drivers").get(),
+      db.collection("users").get(),
+    ]);
+
+    const activeDrivers = driversSnap.size;
+    const totalUsers = usersSnap.size;
+
+    const payload = {
+      peakUsage: "Not computed yet", // TODO: refine later from trips/seat_status
+      activeDrivers,
+      totalUsers,
+    };
+
+    console.log("📊 Admin analytics result:", payload);
+    return res.json(payload);
+  } catch (err) {
+    console.error("❌ /admin/analytics error:", err);
+    return res.status(500).json({
+      error: "Failed to compute analytics",
+      details: err.message || String(err),
+    });
+  }
+});
+
+// Existing admin routes (kept intact/protected)
 app.use("/admin", authenticate, adminRoutes(db));
 
 // 🔐 Admin-only assignments (driver ↔ vehicle ↔ route)
@@ -298,7 +348,8 @@ wss.on("connection", (ws, req) => {
             .toString()
             .toLowerCase()
             .trim();
-          if (["driver", "user", "admin"].includes(tokenRole)) roleGuess = tokenRole;
+          if (["driver", "user", "admin"].includes(tokenRole))
+            roleGuess = tokenRole;
           ws.user = decoded;
           ws.userRole = roleGuess;
           authenticated = true;

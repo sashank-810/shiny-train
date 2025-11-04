@@ -1,6 +1,14 @@
-import React, { createContext, useContext, useState, useEffect } from "react";
+import React, {
+  createContext,
+  useContext,
+  useState,
+  useEffect,
+  useMemo,
+} from "react";
+import { setAuthToken } from "../services/admin";
 
 type User = { email: string; role?: string };
+
 type AuthCtx = {
   user: User | null;
   token: string | null;
@@ -10,20 +18,33 @@ type AuthCtx = {
 
 const AuthContext = createContext<AuthCtx | undefined>(undefined);
 
-export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
+  children,
+}) => {
   const [user, setUser] = useState<User | null>(() => {
     try {
       const raw = localStorage.getItem("admin_user");
-      return raw ? JSON.parse(raw) : null;
+      return raw ? (JSON.parse(raw) as User) : null;
     } catch {
       return null;
     }
   });
-  const [token, setToken] = useState<string | null>(() => localStorage.getItem("admin_token"));
 
+  const [token, setToken] = useState<string | null>(() => {
+    try {
+      return localStorage.getItem("admin_token");
+    } catch {
+      return null;
+    }
+  });
+
+  // Keep localStorage in sync
   useEffect(() => {
     if (token) localStorage.setItem("admin_token", token);
     else localStorage.removeItem("admin_token");
+
+    // Also wire axios default header
+    setAuthToken(token || undefined);
   }, [token]);
 
   useEffect(() => {
@@ -41,7 +62,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setUser(null);
   };
 
-  return <AuthContext.Provider value={{ user, token, signIn, signOut }}>{children}</AuthContext.Provider>;
+  const value = useMemo(
+    () => ({ user, token, signIn, signOut }),
+    [user, token]
+  );
+
+  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 };
 
 export const useAuth = () => {
