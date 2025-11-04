@@ -26,8 +26,6 @@ export default function DriverDashboardTab() {
   const [occupancy, setOccupancy] = useState<number>(0);
   const [capacity, setCapacity] = useState<number>(4);
   const [tripActive, setTripActive] = useState<boolean>(false);
-
-  // demand state (from WS + optimistic)
   const [demandHigh, setDemandHigh] = useState<boolean>(false);
 
   const cleanupRef = useRef<(() => void) | null>(null);
@@ -91,29 +89,28 @@ export default function DriverDashboardTab() {
       const watcher = await Location.watchPositionAsync(
         {
           accuracy: Location.Accuracy.High,
-          timeInterval: 10000,
-          distanceInterval: 10,
+          timeInterval: 5000,          // update every 5s
+          distanceInterval: 5,         // or every 5 meters
         },
         async (pos) => {
           setLocation(pos);
-          if (tripActive) {
-            try {
-              await axios.post(
-                `${API_BASE_URL}/driver/telemetry`,
-                {
-                  vehicleId,
-                  lat: pos.coords.latitude,
-                  lng: pos.coords.longitude,
-                  occupancy,
-                  status: "running",
-                  route_id: "R1",
-                },
-                { headers: { Authorization: `Bearer ${token}` } }
-              );
-              console.log("✅ Telemetry sent", pos.coords);
-            } catch (err) {
-              console.warn("❌ Telemetry failed:", (err as any)?.message || err);
-            }
+          try {
+            // send telemetry even if trip inactive -> ensures map tracking
+            await axios.post(
+              `${API_BASE_URL}/driver/telemetry`,
+              {
+                vehicleId,
+                lat: pos.coords.latitude,
+                lng: pos.coords.longitude,
+                occupancy,
+                status: tripActive ? "running" : "idle",
+                route_id: "R1",
+              },
+              { headers: { Authorization: `Bearer ${token}` } }
+            );
+            console.log("✅ Telemetry sent", pos.coords);
+          } catch (err) {
+            console.warn("❌ Telemetry failed:", (err as any)?.message || err);
           }
         }
       );
@@ -174,7 +171,6 @@ export default function DriverDashboardTab() {
         high: true,
         occupancy,
       };
-      // Optimistic update
       setDemandHigh(true);
       await apiClient.sendDemand!(body);
     } catch (err) {
@@ -204,7 +200,6 @@ export default function DriverDashboardTab() {
 
   return (
     <View style={{ flex: 1 }}>
-      {/* 🗺️ Map */}
       <MapView provider={PROVIDER_GOOGLE} style={{ flex: 0.6 }} region={region} showsUserLocation>
         {location && (
           <Marker
@@ -215,7 +210,6 @@ export default function DriverDashboardTab() {
         )}
       </MapView>
 
-      {/* 🧭 Controls */}
       <View style={styles.panel}>
         <Text style={styles.driverName}>{user?.name || "Driver"}</Text>
         <Text style={styles.subText}>{user?.email}</Text>
