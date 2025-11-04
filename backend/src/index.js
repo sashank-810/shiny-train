@@ -24,6 +24,7 @@ import driverRoutes from "./routes/driver.js";
 import stopsRoutes from "./routes/stops.js";
 import plannerRoutes from "./routes/planner.js";
 import liveRoutes from "./routes/live.js";
+import assignmentRoutes from "./routes/assignment.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -46,7 +47,10 @@ function initFirebase() {
     return admin.app();
   }
 
-  const servicePath = path.resolve(process.cwd(), process.env.GOOGLE_APPLICATION_CREDENTIALS || "");
+  const servicePath = path.resolve(
+    process.cwd(),
+    process.env.GOOGLE_APPLICATION_CREDENTIALS || ""
+  );
   if (!fs.existsSync(servicePath)) {
     console.error("❌ Missing service account JSON:", servicePath);
     process.exit(1);
@@ -57,7 +61,9 @@ function initFirebase() {
     credential: admin.credential.cert(serviceAccount),
     projectId: serviceAccount.project_id || projectId,
   });
-  console.log(`☁️ Firebase initialized (projectId=${serviceAccount.project_id})`);
+  console.log(
+    `☁️ Firebase initialized (projectId=${serviceAccount.project_id})`
+  );
   return admin.app();
 }
 initFirebase();
@@ -76,7 +82,8 @@ const ORIGIN_WHITELIST = [
   "http://localhost:5173",
   "http://127.0.0.1:5173",
 ];
-const NGROK_RE = /^https:\/\/[a-z0-9-]+\.ngrok(?:-free)?\.dev$|^https:\/\/[a-z0-9-]+\.ngrok\.io$/i;
+const NGROK_RE =
+  /^https:\/\/[a-z0-9-]+\.ngrok(?:-free)?\.dev$|^https:\/\/[a-z0-9-]+\.ngrok\.io$/i;
 
 function isAllowedOrigin(origin) {
   if (!origin) return true; // curl/postman/same-origin
@@ -96,7 +103,9 @@ app.use((req, res, next) => {
 
   if (req.method === "OPTIONS") {
     // Echo back requested method/headers so the browser is happy
-    const reqMethod = req.headers["access-control-request-method"] || "GET,POST,PUT,PATCH,DELETE,OPTIONS";
+    const reqMethod =
+      req.headers["access-control-request-method"] ||
+      "GET,POST,PUT,PATCH,DELETE,OPTIONS";
     const reqHeaders =
       req.headers["access-control-request-headers"] ||
       "Content-Type, Authorization, ngrok-skip-browser-warning, X-Requested-With";
@@ -143,6 +152,9 @@ app.use("/stops", routeRoutes(db)); // legacy fallback
 app.use("/feedback", authenticate, feedbackRoutes(db));
 app.use("/admin", authenticate, adminRoutes(db));
 
+// 🔐 Admin-only assignments (driver ↔ vehicle ↔ route)
+app.use("/assignments", assignmentRoutes(db));
+
 console.log("🛠️ Routes loaded successfully.");
 
 // ----------------------------------------------------------------------------
@@ -165,7 +177,9 @@ server.on("upgrade", (req, socket, head) => {
 
     if (!rawRole && url.includes("?")) {
       const parsed = querystring.parse(url.split("?")[1]);
-      rawRole = parsed.role ? String(parsed.role).toLowerCase().trim() : "";
+      rawRole = parsed.role
+        ? String(parsed.role).toLowerCase().trim()
+        : "";
     }
 
     const headerRaw = req.headers["x-user-role"]
@@ -173,7 +187,9 @@ server.on("upgrade", (req, socket, head) => {
       : "";
 
     const candidate = rawRole || headerRaw || "";
-    req.roleParam = ["user", "driver", "admin"].includes(candidate) ? candidate : "user";
+    req.roleParam = ["user", "driver", "admin"].includes(candidate)
+      ? candidate
+      : "user";
   } catch {
     req.roleParam = "user";
   }
@@ -185,7 +201,10 @@ server.on("upgrade", (req, socket, head) => {
 
 wss.on("connection", (ws, req) => {
   let roleGuess = req.roleParam || "user";
-  const clientIp = req.headers["x-forwarded-for"]?.split(",")[0] || req.socket.remoteAddress || "unknown";
+  const clientIp =
+    req.headers["x-forwarded-for"]?.split(",")[0] ||
+    req.socket.remoteAddress ||
+    "unknown";
 
   let broadcastInterval = null;
   let authTimer = null;
@@ -199,7 +218,16 @@ wss.on("connection", (ws, req) => {
     ws.userRole = roleGuess;
 
     try {
-      ws.send(JSON.stringify({ type: "welcome", data: { role: ws.userRole, ip: clientIp, time: new Date().toISOString() } }));
+      ws.send(
+        JSON.stringify({
+          type: "welcome",
+          data: {
+            role: ws.userRole,
+            ip: clientIp,
+            time: new Date().toISOString(),
+          },
+        })
+      );
     } catch {}
 
     broadcastInterval = setInterval(async () => {
@@ -211,7 +239,8 @@ wss.on("connection", (ws, req) => {
           const v = doc.data();
 
           const demandTs = Number(v.demand_ts || 0);
-          const demandActive = !!v.demand_high && demandTs && (now - demandTs) < DEMAND_TTL_MS;
+          const demandActive =
+            !!v.demand_high && demandTs && now - demandTs < DEMAND_TTL_MS;
 
           const shaped = {
             id: doc.id,
@@ -260,14 +289,30 @@ wss.on("connection", (ws, req) => {
         try {
           const secret = process.env.JWT_SECRET || "secret";
           const decoded = jwt.verify(token, secret);
-          const tokenRole = (decoded.role || decoded.userRole || decoded.type || "").toString().toLowerCase().trim();
+          const tokenRole = (
+            decoded.role ||
+            decoded.userRole ||
+            decoded.type ||
+            ""
+          )
+            .toString()
+            .toLowerCase()
+            .trim();
           if (["driver", "user", "admin"].includes(tokenRole)) roleGuess = tokenRole;
           ws.user = decoded;
           ws.userRole = roleGuess;
           authenticated = true;
-          ws.send(JSON.stringify({ type: "auth_ack", success: true, role: ws.userRole }));
+          ws.send(
+            JSON.stringify({ type: "auth_ack", success: true, role: ws.userRole })
+          );
         } catch {
-          ws.send(JSON.stringify({ type: "auth_ack", success: false, error: "invalid_token" }));
+          ws.send(
+            JSON.stringify({
+              type: "auth_ack",
+              success: false,
+              error: "invalid_token",
+            })
+          );
         } finally {
           startBroadcast();
         }

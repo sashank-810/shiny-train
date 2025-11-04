@@ -10,6 +10,7 @@ import Users from "./routes/Users";
 import Notifications from "./routes/Notifications";
 import AdminLogin from "./routes/AdminLogin";
 import RoutesEditor from "./routes/RoutesEditor";
+import Assignments from "./routes/Assignments";
 import { useAuth } from "./context/AuthContext";
 
 export default function App() {
@@ -28,10 +29,11 @@ export default function App() {
                   <Route path="/" element={<Dashboard />} />
                   <Route path="/drivers" element={<Drivers />} />
                   <Route path="/vehicles" element={<Vehicles />} />
+                  <Route path="/routes" element={<RoutesEditor />} />
+                  <Route path="/assignments" element={<Assignments />} />
                   <Route path="/reports" element={<Reports />} />
                   <Route path="/users" element={<Users />} />
                   <Route path="/notifications" element={<Notifications />} />
-                  <Route path="/routes" element={<RoutesEditor />} />
                   <Route path="*" element={<Navigate to="/" replace />} />
                 </Routes>
               </div>
