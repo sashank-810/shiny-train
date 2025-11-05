@@ -1,13 +1,9 @@
+// admin-portal/src/services/admin.ts
 import axios from "axios";
 
 // ==========================================================
 // 🌐 BASE API CONFIG
 // ==========================================================
-//
-// Priority:
-//   1. VITE_API_BASE (from Vite env: .env, .env.local etc.)
-//   2. fallback: http://localhost:5001
-//
 const rawEnv =
   (import.meta as any)?.env?.VITE_API_BASE &&
   String((import.meta as any).env.VITE_API_BASE).trim();
@@ -25,7 +21,6 @@ const api = axios.create({
     "Content-Type": "application/json",
     ...(IS_NGROK ? { "ngrok-skip-browser-warning": "true" } : {}),
   },
-  // Avoid hanging forever on a dead endpoint
   timeout: 15000,
   withCredentials: false,
 });
@@ -54,15 +49,12 @@ api.interceptors.request.use(
       (config.headers as any).Authorization = `Bearer ${token}`;
     }
 
-    // Safe for localhost; required for ngrok
     (config.headers as any)["ngrok-skip-browser-warning"] = "true";
-
     return config;
   },
   (error) => Promise.reject(error)
 );
 
-// Optional: simple response logger, helps debugging slow calls
 api.interceptors.response.use(
   (response) => response,
   (error) => {
@@ -133,9 +125,36 @@ export const updateVehicleCapacity = async (
 };
 
 // ==========================================================
-// 📊 REPORTS
+// 📊 ADMIN ANALYTICS (existing, used by Dashboard)
 // ==========================================================
 export const fetchReports = () => api.get("/admin/analytics");
+
+// ==========================================================
+// 📈 TRIP REPORTING (reports page)
+// ==========================================================
+type ReportParams = {
+  from?: string;
+  to?: string;
+  line_id?: string;
+  direction?: "to" | "fro" | string;
+};
+
+export const getReportSummary = (params: ReportParams) =>
+  api.get("/reports/summary", { params });
+
+export const getReportTemporal = (params: ReportParams) =>
+  api.get("/reports/temporal", { params });
+
+export const getReportGeo = (params: ReportParams) =>
+  api.get("/reports/geo", { params });
+
+export const getReportDrivers = (params: ReportParams) =>
+  api.get("/reports/drivers", { params });
+
+export const getReportAnomalies = (params: ReportParams) =>
+  api.get("/reports/anomalies", { params });
+
+export const getReportForecast = () => api.get("/reports/forecast");
 
 // ==========================================================
 // 👤 USERS
