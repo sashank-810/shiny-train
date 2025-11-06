@@ -73,10 +73,14 @@ export default function RouteDetailScreen({ route }: any) {
   const [vehicles, setVehicles] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
 
-  // road-following shape points from backend
-  const [shapePoints, setShapePoints] = useState<
-    { lat: number; lon: number }[]
-  >([]);
+  // ✅ road-following shape points from backend, cached per direction
+  const [shapeTo, setShapeTo] = useState<{ lat: number; lon: number }[] | null>(
+    null
+  );
+  const [shapeFro, setShapeFro] = useState<{ lat: number; lon: number }[] | null>(
+    null
+  );
+  const [shapeLoading, setShapeLoading] = useState(false);
 
   // ETA-related state
   const [selectedStop, setSelectedStop] = useState<any | null>(null);
@@ -186,35 +190,76 @@ export default function RouteDetailScreen({ route }: any) {
     })();
   }, [routeData.id, routeData.name]);
 
-  // 🔹 Load road-following shape from backend (Google Directions–based)
+  // 🔹 Load road-following shapes for BOTH directions once per route
   useEffect(() => {
     let cancelled = false;
-    (async () => {
+
+    const fetchShapeForDirection = async (dir: "to" | "fro") => {
       try {
         const { data } = await http.get(`/routes/${routeData.id}/shape`, {
-          params: { direction },
+          // force=1 here regenerates and overwrites any old non-Google shapes
+          params: { direction: dir, force: "1" },
         });
-        if (cancelled) return;
-        if (data && Array.isArray(data.points)) {
-          setShapePoints(
-            data.points.filter(
-              (p: any) =>
-                typeof p.lat === "number" &&
-                typeof p.lon === "number"
-            )
+        if (
+          data &&
+          Array.isArray(data.points) &&
+          data.points.length > 1
+        ) {
+          const clean = data.points.filter(
+            (p: any) =>
+              typeof p.lat === "number" &&
+              typeof p.lon === "number"
           );
-        } else {
-          setShapePoints([]);
+          console.log(
+            `✅ Shape for ${routeData.id} (${dir}) points =`,
+            clean.length,
+            "from_cache=",
+            data.from_cache
+          );
+          return clean;
         }
-      } catch (err) {
-        console.warn("Error loading route shape:", err);
-        if (!cancelled) setShapePoints([]);
+        console.warn(
+          `⚠️ Shape for ${routeData.id} (${dir}) empty or invalid`
+        );
+        return null;
+      } catch (err: any) {
+        console.warn(`❌ Error loading route shape for ${dir}:`, err?.message || err);
+        return null;
+      }
+    };
+
+    (async () => {
+      setShapeLoading(true);
+      try {
+        const [toShape, froShape] = await Promise.all([
+          fetchShapeForDirection("to"),
+          fetchShapeForDirection("fro"),
+        ]);
+
+        if (cancelled) return;
+
+        let finalTo = toShape;
+        let finalFro = froShape;
+
+        // If one direction failed, reuse the other one reversed (still road-following).
+        if (!finalTo && finalFro) {
+          finalTo = [...finalFro].slice().reverse();
+        }
+        if (!finalFro && finalTo) {
+          finalFro = [...finalTo].slice().reverse();
+        }
+
+        setShapeTo(finalTo || null);
+        setShapeFro(finalFro || null);
+      } finally {
+        if (!cancelled) setShapeLoading(false);
       }
     })();
+
     return () => {
       cancelled = true;
     };
-  }, [routeData.id, direction]);
+  }, [routeData.id]);
 
   // 🔹 Load all current drivers (once) + subscribe for live updates
   useEffect(() => {
@@ -503,10 +548,25 @@ export default function RouteDetailScreen({ route }: any) {
     }
   };
 
-  // choose what to draw as the colored line
+  // ✅ Robustly pick an active road-following shape for the current direction.
+  // If the direct one is missing, fall back to the other direction reversed.
+  const pickActiveShape = () => {
+    if (direction === "to") {
+      if (shapeTo && shapeTo.length > 1) return shapeTo;
+      if (shapeFro && shapeFro.length > 1) return [...shapeFro].slice().reverse();
+      return null;
+    } else {
+      if (shapeFro && shapeFro.length > 1) return shapeFro;
+      if (shapeTo && shapeTo.length > 1) return [...shapeTo].slice().reverse();
+      return null;
+    }
+  };
+
+  const activeShape = pickActiveShape();
+
   const polylineCoords =
-    shapePoints.length > 1
-      ? shapePoints.map((p) => ({
+    activeShape && activeShape.length > 1
+      ? activeShape.map((p) => ({
           latitude: p.lat,
           longitude: p.lon,
         }))
@@ -592,6 +652,7 @@ export default function RouteDetailScreen({ route }: any) {
       >
         {polylineCoords.length > 1 && (
           <Polyline
+            key={`route_${routeData.id}_${direction}`} // force re-mount on direction change
             coordinates={polylineCoords}
             strokeWidth={6}
             strokeColor={color}
@@ -639,6 +700,12 @@ export default function RouteDetailScreen({ route }: any) {
           🚌 <Text style={{ fontWeight: "700" }}>Direction:</Text>{" "}
           {start.stop_name} → {end.stop_name}
         </Text>
+
+        {shapeLoading && (
+          <Text style={styles.info}>
+            Building road-following route…
+          </Text>
+        )}
 
         {labeledVehicles.length > 0 ? (
           labeledVehicles.map((v, idx) => {

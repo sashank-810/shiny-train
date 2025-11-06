@@ -12,7 +12,7 @@ import { Route, Vehicle, NextArrival } from "../types";
 import { wsConnect } from "./ws";
 
 const NGROK_BACKEND = "https://derick-unmentionable-overdistantly.ngrok-free.dev";
-const LOCAL_API_URL = "http://10.24.240.208:5001";
+const LOCAL_API_URL = "http://10.81.30.77:5001";
 
 const API_BASE_URL =
   NGROK_BACKEND && NGROK_BACKEND.trim() !== ""

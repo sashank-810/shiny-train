@@ -5,6 +5,7 @@ import MapView, {
   Marker,
   Polyline,
   PROVIDER_GOOGLE,
+  Region,
 } from "react-native-maps";
 import Constants from "expo-constants";
 import axios from "axios";
@@ -16,7 +17,7 @@ export default function RouteMapScreen({ route }: any) {
   const { vehicle } = route.params;
   const { token } = useAuth();
 
-  const [region, setRegion] = useState({
+  const [region, setRegion] = useState<Region>({
     latitude: vehicle.lat || 12.9716,
     longitude: vehicle.lng || 77.5946,
     latitudeDelta: 0.05,
@@ -44,7 +45,10 @@ export default function RouteMapScreen({ route }: any) {
           [];
         setStops(allStops);
       } catch (err: any) {
-        console.error("Route fetch failed:", err?.response?.data || err);
+        console.error(
+          "Route fetch failed:",
+          err?.response?.data || err
+        );
         Alert.alert(
           "❌ Route fetch failed",
           err?.response?.data?.error || "Error"
@@ -68,32 +72,57 @@ export default function RouteMapScreen({ route }: any) {
         const { data } = await axios.get(
           `${API}/routes/${vehicle.route_id}/shape`,
           {
-            params: { direction: dir },
+            // force=1 to overwrite old non-Google shapes in cache
+            params: { direction: dir, force: "1" },
             headers: { Authorization: `Bearer ${token}` },
           }
         );
 
         if (data && Array.isArray(data.points)) {
-          setShapePoints(
-            data.points.filter(
-              (p: any) =>
-                typeof p.lat === "number" &&
-                typeof p.lon === "number"
-            )
+          const clean = data.points.filter(
+            (p: any) =>
+              typeof p.lat === "number" &&
+              typeof p.lon === "number"
           );
+          setShapePoints(clean);
+
+          // Optional: adjust map region to fit the route
+          if (clean.length > 1) {
+            const lats = clean.map((p: any) => p.lat);
+            const lons = clean.map((p: any) => p.lon);
+            const minLat = Math.min(...lats);
+            const maxLat = Math.max(...lats);
+            const minLon = Math.min(...lons);
+            const maxLon = Math.max(...lons);
+
+            const midLat = (minLat + maxLat) / 2;
+            const midLon = (minLon + maxLon) / 2;
+
+            const latDelta = (maxLat - minLat) * 1.4 || 0.02;
+            const lonDelta = (maxLon - minLon) * 1.4 || 0.02;
+
+            setRegion((prev) => ({
+              latitude: midLat,
+              longitude: midLon,
+              latitudeDelta: latDelta || prev.latitudeDelta,
+              longitudeDelta: lonDelta || prev.longitudeDelta,
+            }));
+          }
         } else {
           setShapePoints([]);
         }
       } catch (err: any) {
-        console.error("Route shape fetch failed:", err?.response?.data || err);
-        // no alert here, just fall back to no shape
+        console.error(
+          "Route shape fetch failed:",
+          err?.response?.data || err
+        );
         setShapePoints([]);
       }
     }
     fetchShape();
   }, [vehicle.route_id, vehicle.direction, token]);
 
-  // Normalize to { latitude, longitude }
+  // Normalize stop => { latitude, longitude }
   const toCoord = (s: any) => {
     const lat = s?.lat ?? s?.location?.lat ?? s?.location?.latitude;
     const lng = s?.lng ?? s?.lon ?? s?.location?.lng ?? s?.location?.longitude;
@@ -102,17 +131,13 @@ export default function RouteMapScreen({ route }: any) {
       : null;
   };
 
-  const fallbackCoords = stops
-    .map(toCoord)
-    .filter(Boolean) as { latitude: number; longitude: number }[];
-
   const polyCoords =
     shapePoints.length > 1
       ? shapePoints.map((p) => ({
           latitude: p.lat,
           longitude: p.lon,
         }))
-      : fallbackCoords;
+      : [];
 
   return (
     <View style={{ flex: 1 }}>
@@ -122,6 +147,7 @@ export default function RouteMapScreen({ route }: any) {
         region={region}
         onRegionChangeComplete={setRegion}
       >
+        {/* Live vehicle marker */}
         {typeof vehicle.lat === "number" &&
           typeof vehicle.lng === "number" && (
             <Marker
@@ -134,6 +160,7 @@ export default function RouteMapScreen({ route }: any) {
             />
           )}
 
+        {/* Stop markers (for context) */}
         {stops.length > 0 &&
           stops.map((s, idx) => {
             const c = toCoord(s);
@@ -147,6 +174,7 @@ export default function RouteMapScreen({ route }: any) {
             );
           })}
 
+        {/* Road-following polyline ONLY if shape exists */}
         {polyCoords.length > 1 && (
           <Polyline
             coordinates={polyCoords}
