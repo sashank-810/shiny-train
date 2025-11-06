@@ -1,2 +1,15 @@
 node_modules
 frooti
+backend/.env
+admin-portal/.env
+backend/fir-transvahan-firebase-adminsdk-fbsvc-e54849a5ca.json
+backend/midterm-transvahan-firebase-adminsdk-fbsvc-f78f96cb89.json
+backend/package-lock.json
+admin-portal/package-lock.json
+eta-service
+output.txt
+package-lock.json
+transvahan-user/.env
+transvahan-user/package-lock.json
+cloud-chat
+docs
