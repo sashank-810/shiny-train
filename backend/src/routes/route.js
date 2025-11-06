@@ -2,8 +2,19 @@
 import { Router } from "express";
 import { authenticate, requireAdmin } from "../middleware/auth.js";
 
+// Lightweight fetch via node-fetch (dynamic import to keep ESM happy)
+const fetch = (...args) =>
+  import("node-fetch").then(({ default: fetch }) => fetch(...args));
+
+// You can point this at your own OSRM instance later
+const OSRM_BASE_URL =
+  process.env.OSRM_BASE_URL || "https://router.project-osrm.org";
+
 function genId() {
-  return Math.random().toString(36).slice(2, 10) + Math.random().toString(36).slice(2, 10);
+  return (
+    Math.random().toString(36).slice(2, 10) +
+    Math.random().toString(36).slice(2, 10)
+  );
 }
 
 function normalizeDirections(directions = {}) {
@@ -20,8 +31,19 @@ function normalizeDirections(directions = {}) {
       },
       sequence: Number.isFinite(s.sequence) ? Number(s.sequence) : i,
       ...Object.fromEntries(
-        Object.entries(s || {}).filter(([k]) =>
-          !["stop_id","id","stop_name","name","location","lat","lon","lng","sequence"].includes(k)
+        Object.entries(s || {}).filter(
+          ([k]) =>
+            ![
+              "stop_id",
+              "id",
+              "stop_name",
+              "name",
+              "location",
+              "lat",
+              "lon",
+              "lng",
+              "sequence",
+            ].includes(k)
         )
       ),
     }));
@@ -30,9 +52,13 @@ function normalizeDirections(directions = {}) {
   let froN = norm(fro);
 
   if (!fro.length) {
+    // auto-generate reverse if missing
     froN = [...toN].reverse().map((s, i) => ({ ...s, sequence: i }));
   } else {
-    froN = froN.map((s, i) => ({ ...s, sequence: Number.isFinite(s.sequence) ? Number(s.sequence) : i }));
+    froN = froN.map((s, i) => ({
+      ...s,
+      sequence: Number.isFinite(s.sequence) ? s.sequence : i,
+    }));
   }
   return { to: toN, fro: froN };
 }
@@ -58,7 +84,10 @@ export default function routeRoutes(db) {
           to_count: toStops.length,
           fro_count: froStops.length,
           start: toStops[0]?.stop_name || d.start?.name || "Unknown",
-          end: (toStops[toStops.length - 1]?.stop_name) || d.end?.name || "Unknown",
+          end:
+            toStops[toStops.length - 1]?.stop_name ||
+            d.end?.name ||
+            "Unknown",
           directions: d.directions || {},
         };
       });
@@ -83,7 +112,8 @@ export default function routeRoutes(db) {
         if (d.directions?.to) {
           d.directions.to.forEach((s, idx) => {
             stops.push({
-              route_id, route_name,
+              route_id,
+              route_name,
               stop_name: s.stop_name,
               lat: s.location?.latitude,
               lon: s.location?.longitude,
@@ -95,7 +125,8 @@ export default function routeRoutes(db) {
         if (d.directions?.fro) {
           d.directions.fro.forEach((s, idx) => {
             stops.push({
-              route_id, route_name,
+              route_id,
+              route_name,
               stop_name: s.stop_name,
               lat: s.location?.latitude,
               lon: s.location?.longitude,
@@ -120,7 +151,6 @@ export default function routeRoutes(db) {
       const now = Date.now();
       const since = now - 10 * 60 * 1000;
 
-      // Pull vehicles
       const vSnap = await db.collection("vehicles").get();
       const vehicles = [];
       vSnap.forEach((doc) => {
@@ -140,15 +170,16 @@ export default function routeRoutes(db) {
             updated_at: v.location?.timestamp
               ? new Date(v.location.timestamp).toISOString()
               : new Date().toISOString(),
-            // mirror fields (may be undefined)
             _mirror_demand_high: v.demand_high || false,
             _mirror_demand_ts: v.demand_ts || 0,
           });
         }
       });
 
-      // Pull fresh demand_signals
-      const sSnap = await db.collection("demand_signals").where("ts", ">=", since).get();
+      const sSnap = await db
+        .collection("demand_signals")
+        .where("ts", ">=", since)
+        .get();
       const demandByVehicle = {};
       sSnap.forEach((d) => {
         const s = d.data();
@@ -157,7 +188,6 @@ export default function routeRoutes(db) {
         }
       });
 
-      // Merge
       const merged = vehicles.map((v) => {
         const freshMirror = v._mirror_demand_high && v._mirror_demand_ts > since;
         const demand_high = !!(demandByVehicle[v.id] || freshMirror);
@@ -186,7 +216,8 @@ export default function routeRoutes(db) {
     try {
       const { id } = req.params;
       const routeDoc = await db.collection("routes").doc(id).get();
-      if (!routeDoc.exists) return res.status(404).json({ error: "Route not found" });
+      if (!routeDoc.exists)
+        return res.status(404).json({ error: "Route not found" });
 
       const d = routeDoc.data();
       const routeName = d.route_name || d.line || d.routeName || id;
@@ -218,6 +249,131 @@ export default function routeRoutes(db) {
     } catch (err) {
       console.error("❌ Route detail fetch error:", err);
       res.status(500).json({ error: "Failed to fetch route detail" });
+    }
+  });
+
+  // ----------------------------------------------------------------------------
+  // IMPROVED: GET road-following shape via OSRM, segment-by-segment
+  //      /routes/:id/shape?direction=to|fro
+  //
+  // Uses ONLY Firestore routes (no updated_routes2.json).
+  // Guarantees:
+  //   • starts exactly at first stop
+  //   • follows stops strictly in order
+  //   • if OSRM fails for any segment → falls back to straight lines
+  // ----------------------------------------------------------------------------
+  router.get("/:id/shape", async (req, res) => {
+    try {
+      const { id } = req.params;
+      const qDir = (req.query.direction || "to").toString().toLowerCase();
+      const direction = qDir === "fro" ? "fro" : "to";
+
+      const routeDoc = await db.collection("routes").doc(id).get();
+      if (!routeDoc.exists)
+        return res.status(404).json({ error: "Route not found" });
+
+      const d = routeDoc.data();
+      const rawStops = (d.directions?.[direction] || []).slice();
+
+      const stops = rawStops
+        .filter(
+          (s) =>
+            typeof s?.location?.latitude === "number" &&
+            typeof s?.location?.longitude === "number"
+        )
+        .sort(
+          (a, b) =>
+            (Number.isFinite(a.sequence) ? a.sequence : 0) -
+            (Number.isFinite(b.sequence) ? b.sequence : 0)
+        );
+
+      // Not enough stops → just echo them
+      if (stops.length < 2) {
+        const pts = stops.map((s) => ({
+          lat: s.location.latitude,
+          lon: s.location.longitude,
+        }));
+        return res.json({ route_id: id, direction, points: pts });
+      }
+
+      const base = OSRM_BASE_URL.replace(/\/$/, "");
+      const allPoints = [];
+      let osrmFailed = false;
+
+      // Fallback: straight lines through listed stops
+      const sendFallback = () => {
+        const fallbackPoints = stops.map((s) => ({
+          lat: s.location.latitude,
+          lon: s.location.longitude,
+        }));
+        return res.json({
+          route_id: id,
+          direction,
+          points: fallbackPoints,
+          osrm_error: true,
+        });
+      };
+
+      // 👉 anchor: start exactly at first stop
+      allPoints.push({
+        lat: stops[0].location.latitude,
+        lon: stops[0].location.longitude,
+      });
+
+      // OSRM segment for EACH consecutive pair of stops
+      for (let i = 0; i < stops.length - 1; i++) {
+        const a = stops[i];
+        const b = stops[i + 1];
+
+        // Ask OSRM for a single car route, no alternatives, prefer straight
+        const url = `${base}/route/v1/driving/${a.location.longitude},${a.location.latitude};${b.location.longitude},${b.location.latitude}?overview=full&geometries=geojson&steps=false&alternatives=false&continue_straight=true`;
+
+        try {
+          const resp = await fetch(url);
+
+          if (!resp.ok) {
+            throw new Error(`OSRM HTTP ${resp.status}`);
+          }
+
+          const json = await resp.json();
+
+          if (
+            json.code !== "Ok" ||
+            !json.routes ||
+            !json.routes.length ||
+            !json.routes[0].geometry
+          ) {
+            throw new Error(`OSRM code ${json.code}`);
+          }
+
+          const coords = json.routes[0].geometry.coordinates || [];
+          coords.forEach(([lon, lat]) => {
+            allPoints.push({ lat, lon });
+          });
+        } catch (err) {
+          console.error(
+            `❌ OSRM segment error for route ${id} (${direction}) between stops ${i} and ${
+              i + 1
+            }:`,
+            err.message || err
+          );
+          osrmFailed = true;
+          break;
+        }
+      }
+
+      if (osrmFailed || allPoints.length < 2) {
+        return sendFallback();
+      }
+
+      return res.json({
+        route_id: id,
+        direction,
+        points: allPoints,
+      });
+    } catch (err) {
+      console.error("❌ Route shape fetch error:", err);
+      res.status(500).json({ error: "Failed to fetch route shape" });
     }
   });
 
@@ -271,22 +427,34 @@ export default function routeRoutes(db) {
   router.post("/:id/stops", authenticate, requireAdmin, async (req, res) => {
     try {
       const { id } = req.params;
-      const { direction = "to", stop_name, latitude, longitude } = req.body || {};
-      if (!["to", "fro"].includes(direction)) return res.status(400).json({ error: "direction must be 'to' or 'fro'" });
-      if (!stop_name) return res.status(400).json({ error: "stop_name required" });
+      const { direction = "to", stop_name, latitude, longitude } =
+        req.body || {};
+      if (!["to", "fro"].includes(direction))
+        return res
+          .status(400)
+          .json({ error: "direction must be 'to' or 'fro'" });
+      if (!stop_name)
+        return res.status(400).json({ error: "stop_name required" });
 
       const doc = await db.collection("routes").doc(id).get();
-      if (!doc.exists) return res.status(404).json({ error: "Route not found" });
+      if (!doc.exists)
+        return res.status(404).json({ error: "Route not found" });
       const d = doc.data() || {};
       const dirs = normalizeDirections(d.directions || {});
       const newStop = {
         stop_id: genId(),
         stop_name: String(stop_name),
-        location: { latitude: Number(latitude), longitude: Number(longitude) },
+        location: {
+          latitude: Number(latitude),
+          longitude: Number(longitude),
+        },
         sequence: dirs[direction].length,
       };
       dirs[direction].push(newStop);
-      await db.collection("routes").doc(id).set({ directions: dirs }, { merge: true });
+      await db
+        .collection("routes")
+        .doc(id)
+        .set({ directions: dirs }, { merge: true });
       res.json(newStop);
     } catch (err) {
       console.error("❌ Add stop error:", err);
@@ -297,11 +465,21 @@ export default function routeRoutes(db) {
   router.put("/:id/stops/:stopId", authenticate, requireAdmin, async (req, res) => {
     try {
       const { id, stopId } = req.params;
-      const { direction = "to", stop_name, latitude, longitude, sequence } = req.body || {};
-      if (!["to", "fro"].includes(direction)) return res.status(400).json({ error: "direction must be 'to' or 'fro'" });
+      const {
+        direction = "to",
+        stop_name,
+        latitude,
+        longitude,
+        sequence,
+      } = req.body || {};
+      if (!["to", "fro"].includes(direction))
+        return res
+          .status(400)
+          .json({ error: "direction must be 'to' or 'fro'" });
 
       const doc = await db.collection("routes").doc(id).get();
-      if (!doc.exists) return res.status(404).json({ error: "Route not found" });
+      if (!doc.exists)
+        return res.status(404).json({ error: "Route not found" });
       const d = doc.data() || {};
       const dirs = normalizeDirections(d.directions || {});
       const idx = dirs[direction].findIndex((s) => s.stop_id === stopId);
@@ -311,19 +489,28 @@ export default function routeRoutes(db) {
       const next = { ...prev };
       if (stop_name) next.stop_name = String(stop_name);
       if (Number.isFinite(latitude) && Number.isFinite(longitude)) {
-        next.location = { latitude: Number(latitude), longitude: Number(longitude) };
+        next.location = {
+          latitude: Number(latitude),
+          longitude: Number(longitude),
+        };
       }
       dirs[direction][idx] = next;
 
       if (Number.isFinite(sequence)) {
         const arr = dirs[direction];
         const [moved] = arr.splice(idx, 1);
-        const target = Math.max(0, Math.min(arr.length, Number(sequence)));
+        const target = Math.max(
+          0,
+          Math.min(arr.length, Number(sequence))
+        );
         arr.splice(target, 0, moved);
         dirs[direction] = arr.map((s, i) => ({ ...s, sequence: i }));
       }
 
-      await db.collection("routes").doc(id).set({ directions: dirs }, { merge: true });
+      await db
+        .collection("routes")
+        .doc(id)
+        .set({ directions: dirs }, { merge: true });
       res.json({ ok: true });
     } catch (err) {
       console.error("❌ Update stop error:", err);
@@ -336,15 +523,24 @@ export default function routeRoutes(db) {
       const { id, stopId } = req.params;
       const { direction = "to" } = req.query;
       const dir = typeof direction === "string" ? direction : "to";
-      if (!["to", "fro"].includes(dir)) return res.status(400).json({ error: "direction must be 'to' or 'fro'" });
+      if (!["to", "fro"].includes(dir))
+        return res
+          .status(400)
+          .json({ error: "direction must be 'to' or 'fro'" });
 
       const doc = await db.collection("routes").doc(id).get();
-      if (!doc.exists) return res.status(404).json({ error: "Route not found" });
+      if (!doc.exists)
+        return res.status(404).json({ error: "Route not found" });
       const d = doc.data() || {};
       const dirs = normalizeDirections(d.directions || {});
-      dirs[dir] = dirs[dir].filter((s) => s.stop_id !== stopId).map((s, i) => ({ ...s, sequence: i }));
+      dirs[dir] = dirs[dir]
+        .filter((s) => s.stop_id !== stopId)
+        .map((s, i) => ({ ...s, sequence: i }));
 
-      await db.collection("routes").doc(id).set({ directions: dirs }, { merge: true });
+      await db
+        .collection("routes")
+        .doc(id)
+        .set({ directions: dirs }, { merge: true });
       res.json({ ok: true });
     } catch (err) {
       console.error("❌ Delete stop error:", err);

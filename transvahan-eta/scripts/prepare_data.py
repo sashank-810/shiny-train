@@ -5,7 +5,30 @@ Split the full prepared dataset into train / val / test CSVs.
 
 Inputs:
   - configs/data.yaml
-  - data/processed/trips_train.csv  (full dataset)
+    Expected structure (any of these forms works):
+
+    Minimal (current style in transvahan-eta):
+      data:
+        train_path: "data/processed/train.csv"
+        val_path:   "data/processed/val.csv"
+        test_path:  "data/processed/test.csv"
+        random_seed: 42
+      # full_csv, val_ratio, test_ratio will use defaults:
+      #   full_csv  = "data/processed/trips_train.csv"
+      #   val_ratio = 0.1
+      #   test_ratio = 0.1
+
+    OR more explicit:
+      data:
+        full_csv:   "data/processed/trips_train.csv"
+        train_csv:  "data/processed/train.csv"
+        val_csv:    "data/processed/val.csv"
+        test_csv:   "data/processed/test.csv"
+        val_ratio:  0.1
+        test_ratio: 0.1
+        random_seed: 42
+
+  - data/processed/trips_train.csv  (full dataset; path can be overridden via full_csv)
 
 Outputs:
   - data/processed/train.csv
@@ -14,7 +37,6 @@ Outputs:
 """
 
 from pathlib import Path
-import sys
 
 import pandas as pd
 import yaml
@@ -24,26 +46,60 @@ from sklearn.model_selection import train_test_split
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 
-def load_data_config():
+def load_data_config() -> dict:
     cfg_path = PROJECT_ROOT / "configs" / "data.yaml"
     if not cfg_path.exists():
         raise FileNotFoundError(f"Config not found at {cfg_path}")
     with open(cfg_path, "r") as f:
         cfg = yaml.safe_load(f)
-    return cfg["data"]
+
+    data_cfg = cfg.get("data", {}) or {}
+
+    # Paths: support both old-style keys (train_csv) and new-style (train_path)
+    full_csv = data_cfg.get("full_csv", "data/processed/trips_train.csv")
+
+    train_csv = data_cfg.get(
+        "train_csv",
+        data_cfg.get("train_path", "data/processed/train.csv"),
+    )
+    val_csv = data_cfg.get(
+        "val_csv",
+        data_cfg.get("val_path", "data/processed/val.csv"),
+    )
+    test_csv = data_cfg.get(
+        "test_csv",
+        data_cfg.get("test_path", "data/processed/test.csv"),
+    )
+
+    # Split ratios
+    val_ratio = float(data_cfg.get("val_ratio", 0.1))
+    test_ratio = float(data_cfg.get("test_ratio", 0.1))
+
+    # Seed
+    random_seed = int(data_cfg.get("random_seed", 42))
+
+    return {
+        "full_csv": full_csv,
+        "train_csv": train_csv,
+        "val_csv": val_csv,
+        "test_csv": test_csv,
+        "val_ratio": val_ratio,
+        "test_ratio": test_ratio,
+        "random_seed": random_seed,
+    }
 
 
 def main():
-    data_cfg = load_data_config()
+    cfg = load_data_config()
 
-    full_csv = PROJECT_ROOT / data_cfg["full_csv"]
-    train_csv = PROJECT_ROOT / data_cfg["train_csv"]
-    val_csv = PROJECT_ROOT / data_cfg["val_csv"]
-    test_csv = PROJECT_ROOT / data_cfg["test_csv"]
+    full_csv = PROJECT_ROOT / cfg["full_csv"]
+    train_csv = PROJECT_ROOT / cfg["train_csv"]
+    val_csv = PROJECT_ROOT / cfg["val_csv"]
+    test_csv = PROJECT_ROOT / cfg["test_csv"]
 
-    val_ratio = float(data_cfg.get("val_ratio", 0.1))
-    test_ratio = float(data_cfg.get("test_ratio", 0.1))
-    seed = int(data_cfg.get("random_seed", 42))
+    val_ratio = float(cfg["val_ratio"])
+    test_ratio = float(cfg["test_ratio"])
+    seed = int(cfg["random_seed"])
 
     if not full_csv.exists():
         raise FileNotFoundError(f"Full dataset not found at {full_csv}")

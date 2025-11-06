@@ -1,0 +1,89 @@
+// backend/src/routes/eta.js
+import { Router } from "express";
+import { getETAGeo } from "../services/etaService.js";
+
+/**
+ * ETA routes
+ *
+ * POST /eta/stop
+ * Body:
+ *  {
+ *    route_id: string,
+ *    stop_id: string,
+ *    direction?: "to" | "fro",
+ *    vehicle_label?: string,
+ *    current_lat: number,
+ *    current_lon: number,
+ *    target_lat: number,
+ *    target_lon: number
+ *  }
+ *
+ * Returns the ETA service response plus a few mirrored fields.
+ */
+export default function etaRoutes(/* db (unused for now) */) {
+  const router = Router();
+
+  router.post("/stop", async (req, res) => {
+    try {
+      const {
+        route_id,
+        stop_id,
+        direction = "to",
+        vehicle_label,
+        current_lat,
+        current_lon,
+        target_lat,
+        target_lon,
+      } = req.body || {};
+
+      if (
+        !route_id ||
+        !stop_id ||
+        typeof current_lat !== "number" ||
+        typeof current_lon !== "number" ||
+        typeof target_lat !== "number" ||
+        typeof target_lon !== "number"
+      ) {
+        return res.status(400).json({
+          error:
+            "route_id, stop_id, current_lat, current_lon, target_lat, target_lon are required",
+        });
+      }
+
+      // JS getDay(): 0=Sun..6=Sat → Python weekday(): 0=Mon..6=Sun
+      const jsDay = new Date().getDay();
+      const dow = (jsDay + 6) % 7;
+      const hour = new Date().getHours();
+
+      // simple defaults; FastAPI recomputes remaining_distance internally
+      const payload = {
+        current_lat,
+        current_lon,
+        target_lat,
+        target_lon,
+        route_id: String(route_id),
+        stop_id: String(stop_id),
+        speed_mps: 6.0, // ~21.6 km/h shuttle
+        delta_t_from_start_s: 300.0, // 5 minutes since trip start (approx)
+        baseline_eta_s: 220.0, // neutral baseline; model learns residuals
+        hour_bin: hour,
+        dow,
+      };
+
+      const etaRes = await getETAGeo(payload);
+
+      return res.json({
+        ...etaRes,
+        route_id: String(route_id),
+        stop_id: String(stop_id),
+        direction,
+        vehicle_label: vehicle_label || null,
+      });
+    } catch (err) {
+      console.error("❌ ETA /stop error:", err);
+      res.status(500).json({ error: "Failed to compute ETA" });
+    }
+  });
+
+  return router;
+}

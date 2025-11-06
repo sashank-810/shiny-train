@@ -26,6 +26,7 @@ src/transvahan_eta/serving/onnx_infer.py
 src/transvahan_eta/training/dataset.py
 src/transvahan_eta/training/train_cli.py
 src/transvahan_eta/training/trainer.py
+src/transvahan_eta/utils/geo_utils.py
 tests/test_featurizer.py
 tests/test_model_forward.py
 tests/test_overfit_small_batch.py

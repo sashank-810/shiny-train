@@ -29,6 +29,7 @@ import assignmentRoutes from "./routes/assignment.js";
 // 🔹 New imports
 import reportsRoutes from "./routes/reports.js";
 import { runTripSynthesizer } from "./services/tripSynthesizer.js";
+import etaRoutes from "./routes/eta.js"; // ⬅️ NEW
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -182,6 +183,9 @@ app.use("/assignments", assignmentRoutes(db));
 
 // 🔹 Mount new reporting routes
 app.use("/reports", reportsRoutes(db));
+
+// 🔹 Mount ETA routes
+app.use("/eta", etaRoutes(db)); // ⬅️ NEW
 
 console.log("🛠️ Routes loaded successfully.");
 
