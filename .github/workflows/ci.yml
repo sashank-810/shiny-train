@@ -2,9 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [postmid1, dev]
+    branches: [main, dev]
   pull_request:
-    branches: [postmid1, dev]
+    branches: [main, dev]
 
 jobs:
   # 1) Admin Portal (React + Vite + TS)
@@ -92,26 +92,27 @@ jobs:
     defaults:
       run:
         working-directory: backend
-  
     steps:
       - name: Checkout
-      - uses: actions/checkout@v4
-  
+        uses: actions/checkout@v4
+
       - name: Set up Node
         uses: actions/setup-node@v4
         with:
           node-version: 20
           cache: npm
           cache-dependency-path: backend/package-lock.json
-  
+
       - name: Install dependencies
         run: npm ci
-  
+
+      # If you have lint:
       - name: Lint
         run: npm run lint --if-present
-  
+
+      # If you have tests:
       - name: Test
-        run: npm test
+        run: npm test --if-present
 
   # 5) ETA microservice (FastAPI or similar in eta-service/)
   eta-service:
