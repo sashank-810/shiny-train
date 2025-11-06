@@ -3,6 +3,30 @@ import { Router } from "express";
 import { authenticate, requireAdmin } from "../middleware/auth.js";
 import { getRoutePolylineForStops } from "../utils/googleDirections.js";
 
+/**
+ * Small helper to broadcast over WebSocket if the backend
+ * exposes `wss` as `globalThis.__transvahan_wss__`.
+ *
+ * In your server startup, add:
+ *   globalThis.__transvahan_wss__ = wss;
+ */
+function broadcastWS(type, data) {
+  try {
+    const wss = globalThis.__transvahan_wss__;
+    if (!wss || !wss.clients) return;
+    const payload = JSON.stringify({ type, data });
+    wss.clients.forEach((ws) => {
+      try {
+        if (ws.readyState === ws.OPEN) ws.send(payload);
+      } catch {
+        /* ignore */
+      }
+    });
+  } catch {
+    /* ignore */
+  }
+}
+
 function genId() {
   return (
     Math.random().toString(36).slice(2, 10) +
@@ -53,6 +77,169 @@ function normalizeDirections(directions = {}) {
     }));
   }
   return { to: toN, fro: froN };
+}
+
+/**
+ * Compute reservation summary (waiting_count per stop sequence)
+ * used both by the HTTP GET and by WS broadcasts.
+ */
+async function computeReservationSummary(db, routeId, direction) {
+  const docRef = db.collection("routes").doc(routeId);
+  const routeDoc = await docRef.get();
+  if (!routeDoc.exists) {
+    return { stops: [], maxSeq: -1 };
+  }
+  const d = routeDoc.data() || {};
+
+  // Build ordered list of stops for this direction
+  const rawStops = (d.directions?.[direction] || []).slice();
+  const stopsArr = rawStops
+    .map((s, idx) => ({
+      stop_id: s.stop_id || s.id || `${routeId}_${direction}_${idx}`,
+      stop_name: s.stop_name || s.name || `Stop ${idx + 1}`,
+      sequence: Number.isFinite(s.sequence) ? Number(s.sequence) : idx,
+    }))
+    .sort((a, b) => a.sequence - b.sequence);
+
+  const maxSeq =
+    stopsArr.length > 0 ? Math.max(...stopsArr.map((s) => s.sequence)) : -1;
+
+  const waitingBySeq = {};
+  const now = Date.now();
+  const MAX_AGE_MS = 2 * 60 * 60 * 1000; // 2 hours TTL for "waiting"
+
+  const rSnap = await db
+    .collection("reservations")
+    .where("route_id", "==", routeId)
+    .where("direction", "==", direction)
+    .where("status", "==", "waiting")
+    .get();
+
+  rSnap.forEach((doc) => {
+    const r = doc.data() || {};
+    const createdMs = Date.parse(r.created_at || "") || 0;
+    if (createdMs && now - createdMs > MAX_AGE_MS) {
+      return; // skip very old reservations
+    }
+    const src = Number(r.source_sequence);
+    const dst = Number(r.dest_sequence);
+    if (!Number.isFinite(src) || !Number.isFinite(dst) || dst <= src) {
+      return;
+    }
+    for (let s = src; s < dst && s <= maxSeq + 1; s++) {
+      waitingBySeq[s] = (waitingBySeq[s] || 0) + 1;
+    }
+  });
+
+  const stopsOut = stopsArr.map((s) => ({
+    ...s,
+    waiting_count: waitingBySeq[s.sequence] || 0,
+  }));
+
+  return { stops: stopsOut, maxSeq, countReservations: rSnap.docs.length };
+}
+
+/**
+ * Reset all "waiting" reservations for a given route+direction
+ * (used by the admin reset endpoint and can also be called from
+ * driver status transitions running → idle).
+ */
+async function resetReservationsForRouteDirection(db, routeId, direction) {
+  const snap = await db
+    .collection("reservations")
+    .where("route_id", "==", routeId)
+    .where("direction", "==", direction)
+    .where("status", "==", "waiting")
+    .get();
+
+  if (snap.empty) return;
+
+  const batch = db.batch();
+  const nowIso = new Date().toISOString();
+  snap.docs.forEach((doc) => {
+    batch.update(doc.ref, { status: "reset", updated_at: nowIso });
+  });
+  await batch.commit();
+}
+
+/**
+ * Emit a "heat signature" when estimated occupancy > 4.
+ *
+ * We look at:
+ *  - current occupancy & capacity from the first active vehicle
+ *  - current number of waiting reservations for this route+direction
+ */
+async function maybeEmitHeatSignal(db, routeId, direction, deltaReservations) {
+  try {
+    // 1) get active vehicle for this route+direction
+    const vSnap = await db
+      .collection("vehicles")
+      .where("currentRoute", "==", routeId)
+      .where("direction", "==", direction)
+      .get();
+
+    if (vSnap.empty) return;
+    const vDoc = vSnap.docs[0];
+    const v = vDoc.data() || {};
+    const occupancy = Number(v.occupancy ?? 0);
+    const capacity = Number(v.capacity ?? 4);
+
+    // 2) current waiting count BEFORE this reservation (approx)
+    const rSnap = await db
+      .collection("reservations")
+      .where("route_id", "==", routeId)
+      .where("direction", "==", direction)
+      .where("status", "==", "waiting")
+      .get();
+
+    const existingWaiting = rSnap.size;
+    const before = occupancy + existingWaiting - deltaReservations;
+    const after = occupancy + existingWaiting;
+
+    // threshold: we only trigger when we CROSS > 4
+    if (!(before <= 4 && after > 4)) return;
+
+    const ts = Date.now();
+    const expiresAt = ts + 10 * 60 * 1000; // 10 minutes
+
+    const loc = v.location || {};
+    const lat = Number(loc.lat ?? loc.latitude ?? 0);
+    const lon = Number(loc.lng ?? loc.longitude ?? 0);
+
+    await db.collection("demand_signals").add({
+      direction,
+      driverEmail: v.driverEmail || v.driver_email || null,
+      expires_at: expiresAt,
+      high: true,
+      lat: lat || null,
+      lon: lon || null,
+      route_id: routeId,
+      stop_id: null,
+      ts,
+      vehicle_id: vDoc.id,
+    });
+
+    await db.collection("vehicles").doc(vDoc.id).set(
+      {
+        demand_high: true,
+        demand_ts: ts,
+      },
+      { merge: true }
+    );
+
+    broadcastWS("heat_update", {
+      route_id: routeId,
+      direction,
+      vehicle_id: vDoc.id,
+      lat,
+      lon,
+      ts,
+      estimated_occupancy: after,
+      capacity,
+    });
+  } catch (err) {
+    console.error("⚠️ Heat signal error:", err?.message || err);
+  }
 }
 
 export default function routeRoutes(db) {
@@ -202,100 +389,363 @@ export default function routeRoutes(db) {
     }
   });
 
-  // ---------------------------------------------------------------------------
-// PUBLIC – road-following route shape using Google Directions
-//          GET /routes/:id/shape?direction=to|fro&force=1
-// ---------------------------------------------------------------------------
-router.get("/:id/shape", async (req, res) => {
-  try {
-    const { id } = req.params;
-    const dirRaw = (req.query.direction || "to").toString().toLowerCase();
-    const direction = dirRaw === "fro" ? "fro" : "to";
-    const force =
-      req.query.force === "1" ||
-      req.query.force === "true" ||
-      req.query.force === "yes";
-
-    const docRef = db.collection("routes").doc(id);
-    const doc = await docRef.get();
-    if (!doc.exists) {
-      return res.status(404).json({ error: "Route not found" });
-    }
-    const d = doc.data() || {};
-
-    // 1) Cache, unless force=1
-    const cache = d.shape_cache?.[direction];
-    if (
-      !force &&
-      cache &&
-      Array.isArray(cache.points) &&
-      cache.points.length > 1
-    ) {
-      return res.json({
-        route_id: id,
-        direction,
-        points: cache.points,
-        from_cache: true,
-      });
-    }
-
-    // 2) Ordered stops from Firestore
-    const rawStops = (d.directions?.[direction] || []).slice();
-    const stops = rawStops
-      .map((s, i) => ({
-        ...s,
-        sequence: Number.isFinite(s.sequence) ? s.sequence : i,
-      }))
-      .sort((a, b) => a.sequence - b.sequence)
-      .filter(
-        (s) =>
-          typeof s.location?.latitude === "number" &&
-          typeof s.location?.longitude === "number"
-      );
-
-    if (stops.length < 2) {
-      return res.status(400).json({
-        error:
-          "Not enough stops with coordinates to build a route shape",
-      });
-    }
-
-    // 3) Build road-following polyline (multi-waypoint + pairwise fallback)
-    let pointsToReturn = await getRoutePolylineForStops(stops);
-
-    if (!pointsToReturn || pointsToReturn.length < 2) {
-      // We explicitly DO NOT fabricate straight lines here
-      return res.status(502).json({
-        error:
-          "Google Directions could not build a usable road-following polyline",
-      });
-    }
-
-    // 4) Cache result
+  // ----------------------------------------------------------------------------
+  // USER: Create a reservation for a route (source → destination stops)
+  // POST /routes/:id/reservations
+  // ----------------------------------------------------------------------------
+  router.post("/:id/reservations", authenticate, async (req, res) => {
     try {
-      const existingCache = d.shape_cache || {};
-      existingCache[direction] = {
-        points: pointsToReturn,
+      const { id } = req.params;
+      const {
+        direction = "to",
+        source_stop_id,
+        dest_stop_id,
+        source_sequence,
+        dest_sequence,
+      } = req.body || {};
+
+      const dir = (direction || "to").toString().toLowerCase();
+      if (!["to", "fro"].includes(dir)) {
+        return res
+          .status(400)
+          .json({ error: "direction must be 'to' or 'fro'" });
+      }
+
+      const srcSeq = Number(source_sequence);
+      const dstSeq = Number(dest_sequence);
+
+      if (!Number.isFinite(srcSeq) || !Number.isFinite(dstSeq)) {
+        return res.status(400).json({
+          error: "source_sequence and dest_sequence must be numbers",
+        });
+      }
+      if (dstSeq <= srcSeq) {
+        return res.status(400).json({
+          error: "Destination stop must be after source stop",
+        });
+      }
+
+      const routeDoc = await db.collection("routes").doc(id).get();
+      if (!routeDoc.exists) {
+        return res.status(404).json({ error: "Route not found" });
+      }
+
+      const userEmail =
+        req.user?.email ||
+        req.user?.uid ||
+        req.user?.id ||
+        req.user?.user_id ||
+        null;
+      if (!userEmail) {
+        return res
+          .status(400)
+          .json({ error: "User identity not found in token" });
+      }
+
+      // Enforce single active reservation per user
+      const existingMySnap = await db
+        .collection("reservations")
+        .where("user_email", "==", userEmail)
+        .where("status", "==", "waiting")
+        .get();
+
+      if (!existingMySnap.empty) {
+        return res.status(400).json({
+          error:
+            "You already have an active reservation. Please cancel it before creating a new one.",
+        });
+      }
+
+      // Count existing reservations for this route+direction (for heat logic)
+      const existingRouteSnap = await db
+        .collection("reservations")
+        .where("route_id", "==", id)
+        .where("direction", "==", dir)
+        .where("status", "==", "waiting")
+        .get();
+      const countBefore = existingRouteSnap.size;
+
+      const payload = {
+        route_id: id,
+        direction: dir,
+        source_stop_id: String(source_stop_id || ""),
+        dest_stop_id: String(dest_stop_id || ""),
+        source_sequence: srcSeq,
+        dest_sequence: dstSeq,
+        user_email: userEmail,
+        status: "waiting", // future: boarded / cancelled / reset
+        created_at: new Date().toISOString(),
         updated_at: new Date().toISOString(),
       };
-      await docRef.set({ shape_cache: existingCache }, { merge: true });
+
+      const ref = await db.collection("reservations").add(payload);
+
+      // Recompute summary & broadcast
+      const summary = await computeReservationSummary(db, id, dir);
+      broadcastWS("reservation_update", {
+        route_id: id,
+        direction: dir,
+        stops: summary.stops,
+      });
+
+      // Check for heat signal (deltaReservations = +1)
+      await maybeEmitHeatSignal(db, id, dir, +1);
+
+      res.json({ id: ref.id, ...payload });
     } catch (err) {
-      console.error("⚠️ Failed to cache route shape:", err.message || err);
+      console.error("❌ Create reservation error:", err);
+      res.status(500).json({ error: "Failed to create reservation" });
     }
+  });
 
-    res.json({
-      route_id: id,
-      direction,
-      points: pointsToReturn,
-      from_cache: false,
-    });
-  } catch (err) {
-    console.error("❌ Route shape error:", err);
-    res.status(500).json({ error: "Failed to compute route shape" });
-  }
-});
+  // ----------------------------------------------------------------------------
+  // PUBLIC: Reservation summary per stop for a route+direction
+  // GET /routes/:id/reservations/summary?direction=to|fro
+  // ----------------------------------------------------------------------------
+  router.get("/:id/reservations/summary", async (req, res) => {
+    try {
+      const { id } = req.params;
+      const dirRaw = (req.query.direction || "to").toString().toLowerCase();
+      const direction = dirRaw === "fro" ? "fro" : "to";
 
+      const summary = await computeReservationSummary(db, id, direction);
+      res.json({ route_id: id, direction, stops: summary.stops });
+    } catch (err) {
+      console.error("❌ Reservations summary error:", err);
+      res
+        .status(500)
+        .json({ error: "Failed to fetch reservation summary" });
+    }
+  });
 
+  // ----------------------------------------------------------------------------
+  // USER: Get my active reservation for this route+direction
+  // GET /routes/:id/reservations/my?direction=to|fro
+  // ----------------------------------------------------------------------------
+  router.get("/:id/reservations/my", authenticate, async (req, res) => {
+    try {
+      const { id } = req.params;
+      const dirRaw = (req.query.direction || "to").toString().toLowerCase();
+      const direction = dirRaw === "fro" ? "fro" : "to";
+
+      const userEmail =
+        req.user?.email ||
+        req.user?.uid ||
+        req.user?.id ||
+        req.user?.user_id ||
+        null;
+      if (!userEmail) {
+        return res
+          .status(400)
+          .json({ error: "User identity not found in token" });
+      }
+
+      const snap = await db
+        .collection("reservations")
+        .where("route_id", "==", id)
+        .where("direction", "==", direction)
+        .where("user_email", "==", userEmail)
+        .where("status", "==", "waiting")
+        .limit(1)
+        .get();
+
+      if (snap.empty) {
+        return res.status(404).json({ error: "No active reservation" });
+      }
+
+      const doc = snap.docs[0];
+      res.json({ id: doc.id, ...doc.data() });
+    } catch (err) {
+      console.error("❌ Get my reservation error:", err);
+      res
+        .status(500)
+        .json({ error: "Failed to fetch active reservation" });
+    }
+  });
+
+  // ----------------------------------------------------------------------------
+  // USER: Cancel my active reservation
+  // DELETE /routes/:id/reservations/my?direction=to|fro
+  // ----------------------------------------------------------------------------
+  router.delete("/:id/reservations/my", authenticate, async (req, res) => {
+    try {
+      const { id } = req.params;
+      const dirRaw = (req.query.direction || "to").toString().toLowerCase();
+      const direction = dirRaw === "fro" ? "fro" : "to";
+
+      const userEmail =
+        req.user?.email ||
+        req.user?.uid ||
+        req.user?.id ||
+        req.user?.user_id ||
+        null;
+      if (!userEmail) {
+        return res
+          .status(400)
+          .json({ error: "User identity not found in token" });
+      }
+
+      const snap = await db
+        .collection("reservations")
+        .where("route_id", "==", id)
+        .where("direction", "==", direction)
+        .where("user_email", "==", userEmail)
+        .where("status", "==", "waiting")
+        .limit(1)
+        .get();
+
+      if (snap.empty) {
+        return res.status(404).json({ error: "No active reservation" });
+      }
+
+      const doc = snap.docs[0];
+      await doc.ref.update({
+        status: "cancelled",
+        updated_at: new Date().toISOString(),
+      });
+
+      // Recompute summary & broadcast (deltaReservations = -1)
+      const summary = await computeReservationSummary(db, id, direction);
+      broadcastWS("reservation_update", {
+        route_id: id,
+        direction,
+        stops: summary.stops,
+      });
+      await maybeEmitHeatSignal(db, id, direction, -1);
+
+      res.json({ ok: true });
+    } catch (err) {
+      console.error("❌ Cancel reservation error:", err);
+      res.status(500).json({ error: "Failed to cancel reservation" });
+    }
+  });
+
+  // ----------------------------------------------------------------------------
+  // ADMIN: Reset all waiting reservations for route+direction
+  // POST /routes/:id/reservations/reset
+  // (intended to be called when a vehicle goes running → idle)
+  // ----------------------------------------------------------------------------
+  router.post(
+    "/:id/reservations/reset",
+    authenticate,
+    requireAdmin,
+    async (req, res) => {
+      try {
+        const { id } = req.params;
+        const dirRaw = (req.body.direction || req.query.direction || "to")
+          .toString()
+          .toLowerCase();
+        const direction = dirRaw === "fro" ? "fro" : "to";
+
+        await resetReservationsForRouteDirection(db, id, direction);
+
+        const summary = await computeReservationSummary(db, id, direction);
+        broadcastWS("reservation_update", {
+          route_id: id,
+          direction,
+          stops: summary.stops,
+        });
+
+        res.json({ ok: true });
+      } catch (err) {
+        console.error("❌ Reset reservations error:", err);
+        res
+          .status(500)
+          .json({ error: "Failed to reset reservations for route" });
+      }
+    }
+  );
+
+  // ---------------------------------------------------------------------------
+  // PUBLIC – road-following route shape using Google Directions
+  //          GET /routes/:id/shape?direction=to|fro&force=1
+  // ---------------------------------------------------------------------------
+  router.get("/:id/shape", async (req, res) => {
+    try {
+      const { id } = req.params;
+      const dirRaw = (req.query.direction || "to").toString().toLowerCase();
+      const direction = dirRaw === "fro" ? "fro" : "to";
+      const force =
+        req.query.force === "1" ||
+        req.query.force === "true" ||
+        req.query.force === "yes";
+
+      const docRef = db.collection("routes").doc(id);
+      const doc = await docRef.get();
+      if (!doc.exists) {
+        return res.status(404).json({ error: "Route not found" });
+      }
+      const d = doc.data() || {};
+
+      const cache = d.shape_cache?.[direction];
+      if (
+        !force &&
+        cache &&
+        Array.isArray(cache.points) &&
+        cache.points.length > 1
+      ) {
+        return res.json({
+          route_id: id,
+          direction,
+          points: cache.points,
+          from_cache: true,
+        });
+      }
+
+      const rawStops = (d.directions?.[direction] || []).slice();
+      const stops = rawStops
+        .map((s, i) => ({
+          ...s,
+          sequence: Number.isFinite(s.sequence) ? s.sequence : i,
+        }))
+        .sort((a, b) => a.sequence - b.sequence)
+        .filter(
+          (s) =>
+            typeof s.location?.latitude === "number" &&
+            typeof s.location?.longitude === "number"
+        );
+
+      if (stops.length < 2) {
+        return res.status(400).json({
+          error:
+            "Not enough stops with coordinates to build a route shape",
+        });
+      }
+
+      let pointsToReturn = await getRoutePolylineForStops(stops);
+
+      if (!pointsToReturn || pointsToReturn.length < 2) {
+        return res.status(502).json({
+          error:
+            "Google Directions could not build a usable road-following polyline",
+        });
+      }
+
+      try {
+        const existingCache = d.shape_cache || {};
+        existingCache[direction] = {
+          points: pointsToReturn,
+          updated_at: new Date().toISOString(),
+        };
+        await docRef.set({ shape_cache: existingCache }, { merge: true });
+      } catch (err) {
+        console.error(
+          "⚠️ Failed to cache route shape:",
+          err.message || err
+        );
+      }
+
+      res.json({
+        route_id: id,
+        direction,
+        points: pointsToReturn,
+        from_cache: false,
+      });
+    } catch (err) {
+      console.error("❌ Route shape error:", err);
+      res.status(500).json({ error: "Failed to compute route shape" });
+    }
+  });
 
   // ----------------------------------------------------------------------------
   // PUBLIC: GET single route detail
@@ -425,88 +875,98 @@ router.get("/:id/shape", async (req, res) => {
     }
   });
 
-  router.put("/:id/stops/:stopId", authenticate, requireAdmin, async (req, res) => {
-    try {
-      const { id, stopId } = req.params;
-      const {
-        direction = "to",
-        stop_name,
-        latitude,
-        longitude,
-        sequence,
-      } = req.body || {};
-      if (!["to", "fro"].includes(direction))
-        return res
-          .status(400)
-          .json({ error: "direction must be 'to' or 'fro'" });
+  router.put(
+    "/:id/stops/:stopId",
+    authenticate,
+    requireAdmin,
+    async (req, res) => {
+      try {
+        const { id, stopId } = req.params;
+        const {
+          direction = "to",
+          stop_name,
+          latitude,
+          longitude,
+          sequence,
+        } = req.body || {};
+        if (!["to", "fro"].includes(direction))
+          return res
+            .status(400)
+            .json({ error: "direction must be 'to' or 'fro'" });
 
-      const doc = await db.collection("routes").doc(id).get();
-      if (!doc.exists)
-        return res.status(404).json({ error: "Route not found" });
-      const d = doc.data() || {};
-      const dirs = normalizeDirections(d.directions || {});
-      const idx = dirs[direction].findIndex((s) => s.stop_id === stopId);
-      if (idx < 0) return res.status(404).json({ error: "Stop not found" });
+        const doc = await db.collection("routes").doc(id).get();
+        if (!doc.exists)
+          return res.status(404).json({ error: "Route not found" });
+        const d = doc.data() || {};
+        const dirs = normalizeDirections(d.directions || {});
+        const idx = dirs[direction].findIndex((s) => s.stop_id === stopId);
+        if (idx < 0) return res.status(404).json({ error: "Stop not found" });
 
-      const prev = dirs[direction][idx];
-      const next = { ...prev };
-      if (stop_name) next.stop_name = String(stop_name);
-      if (Number.isFinite(latitude) && Number.isFinite(longitude)) {
-        next.location = {
-          latitude: Number(latitude),
-          longitude: Number(longitude),
-        };
+        const prev = dirs[direction][idx];
+        const next = { ...prev };
+        if (stop_name) next.stop_name = String(stop_name);
+        if (Number.isFinite(latitude) && Number.isFinite(longitude)) {
+          next.location = {
+            latitude: Number(latitude),
+            longitude: Number(longitude),
+          };
+        }
+        dirs[direction][idx] = next;
+
+        if (Number.isFinite(sequence)) {
+          const arr = dirs[direction];
+          const [moved] = arr.splice(idx, 1);
+          const target = Math.max(0, Math.min(arr.length, Number(sequence)));
+          arr.splice(target, 0, moved);
+          dirs[direction] = arr.map((s, i) => ({ ...s, sequence: i }));
+        }
+
+        await db
+          .collection("routes")
+          .doc(id)
+          .set({ directions: dirs }, { merge: true });
+        res.json({ ok: true });
+      } catch (err) {
+        console.error("❌ Update stop error:", err);
+        res.status(500).json({ error: "Failed to update stop" });
       }
-      dirs[direction][idx] = next;
+    }
+  );
 
-      if (Number.isFinite(sequence)) {
-        const arr = dirs[direction];
-        const [moved] = arr.splice(idx, 1);
-        const target = Math.max(0, Math.min(arr.length, Number(sequence)));
-        arr.splice(target, 0, moved);
-        dirs[direction] = arr.map((s, i) => ({ ...s, sequence: i }));
+  router.delete(
+    "/:id/stops/:stopId",
+    authenticate,
+    requireAdmin,
+    async (req, res) => {
+      try {
+        const { id, stopId } = req.params;
+        const { direction = "to" } = req.query;
+        const dir = typeof direction === "string" ? direction : "to";
+        if (!["to", "fro"].includes(dir))
+          return res
+            .status(400)
+            .json({ error: "direction must be 'to' or 'fro'" });
+
+        const doc = await db.collection("routes").doc(id).get();
+        if (!doc.exists)
+          return res.status(404).json({ error: "Route not found" });
+        const d = doc.data() || {};
+        const dirs = normalizeDirections(d.directions || {});
+        dirs[dir] = dirs[dir]
+          .filter((s) => s.stop_id !== stopId)
+          .map((s, i) => ({ ...s, sequence: i }));
+
+        await db
+          .collection("routes")
+          .doc(id)
+          .set({ directions: dirs }, { merge: true });
+        res.json({ ok: true });
+      } catch (err) {
+        console.error("❌ Delete stop error:", err);
+        res.status(500).json({ error: "Failed to delete stop" });
       }
-
-      await db
-        .collection("routes")
-        .doc(id)
-        .set({ directions: dirs }, { merge: true });
-      res.json({ ok: true });
-    } catch (err) {
-      console.error("❌ Update stop error:", err);
-      res.status(500).json({ error: "Failed to update stop" });
     }
-  });
-
-  router.delete("/:id/stops/:stopId", authenticate, requireAdmin, async (req, res) => {
-    try {
-      const { id, stopId } = req.params;
-      const { direction = "to" } = req.query;
-      const dir = typeof direction === "string" ? direction : "to";
-      if (!["to", "fro"].includes(dir))
-        return res
-          .status(400)
-          .json({ error: "direction must be 'to' or 'fro'" });
-
-      const doc = await db.collection("routes").doc(id).get();
-      if (!doc.exists)
-        return res.status(404).json({ error: "Route not found" });
-      const d = doc.data() || {};
-      const dirs = normalizeDirections(d.directions || {});
-      dirs[dir] = dirs[dir]
-        .filter((s) => s.stop_id !== stopId)
-        .map((s, i) => ({ ...s, sequence: i }));
-
-      await db
-        .collection("routes")
-        .doc(id)
-        .set({ directions: dirs }, { merge: true });
-      res.json({ ok: true });
-    } catch (err) {
-      console.error("❌ Delete stop error:", err);
-      res.status(500).json({ error: "Failed to delete stop" });
-    }
-  });
+  );
 
   return router;
 }

@@ -30,7 +30,7 @@ function computeBearing(a: LatLng, b: LatLng): number {
   const φ2 = toRad(b.latitude);
   const Δλ = toRad(b.longitude - a.longitude);
 
-  const y = Math.sin(Δλ) * cos(φ2);
+  const y = Math.sin(Δλ) * Math.cos(φ2);
   const x =
     Math.cos(φ1) * Math.sin(φ2) -
     Math.sin(φ1) * Math.cos(φ2) * Math.cos(Δλ);
@@ -88,8 +88,62 @@ export default function RouteDetailScreen({ route }: any) {
     distanceText?: string | null;
   } | null>(null);
 
+  // Reservation-related state
+  const [reservationSummary, setReservationSummary] = useState<
+    Record<number, number>
+  >({});
+  const [reservationDest, setReservationDest] = useState<any | null>(null);
+  const [reservationSaving, setReservationSaving] = useState(false);
+  const [reservationError, setReservationError] = useState<string | null>(
+    null
+  );
+  const [reservationStatus, setReservationStatus] = useState<string | null>(
+    null
+  );
+  const [myReservation, setMyReservation] = useState<any | null>(null);
+
   // store last position per vehicle to compute heading
   const prevPosRef = useRef<Record<string, LatLng>>({});
+
+  // ---------- Helpers for reservation summary + "my reservation" ----------
+
+  const refreshReservationSummary = async (
+    routeId: string | number,
+    dir: "to" | "fro"
+  ) => {
+    try {
+      const { data } = await http.get(
+        `/routes/${routeId}/reservations/summary`,
+        { params: { direction: dir } }
+      );
+      const bySeq: Record<number, number> = {};
+      (data?.stops || []).forEach((s: any) => {
+        if (typeof s.sequence === "number") {
+          bySeq[s.sequence] = Number(s.waiting_count ?? 0);
+        }
+      });
+      setReservationSummary(bySeq);
+    } catch (err) {
+      console.warn("Error loading reservation summary:", err);
+      setReservationSummary({});
+    }
+  };
+
+  const refreshMyReservation = async (
+    routeId: string | number,
+    dir: "to" | "fro"
+  ) => {
+    try {
+      const { data } = await http.get(
+        `/routes/${routeId}/reservations/my`,
+        { params: { direction: dir } }
+      );
+      setMyReservation(data?.reservation || null);
+    } catch (err) {
+      console.warn("Error loading my reservation:", err);
+      setMyReservation(null);
+    }
+  };
 
   // 🔹 Load stops for selected route (flattened)
   useEffect(() => {
@@ -201,13 +255,19 @@ export default function RouteDetailScreen({ route }: any) {
     };
   }, []);
 
-  // whenever direction changes, clear any selected stop + ETA
+  // 🔹 Whenever direction changes → refresh reservation summary + my reservation
   useEffect(() => {
+    refreshReservationSummary(routeData.id, direction);
+    refreshMyReservation(routeData.id, direction);
+
     setSelectedStop(null);
     setEtaResult(null);
     setEtaError(null);
     setEtaLoading(false);
-  }, [direction]);
+    setReservationDest(null);
+    setReservationError(null);
+    setReservationStatus(null);
+  }, [routeData.id, direction]);
 
   // Get active direction stops
   const stops = direction === "to" ? stopsTo : stopsFro;
@@ -275,6 +335,9 @@ export default function RouteDetailScreen({ route }: any) {
     setSelectedStop(stop);
     setEtaError(null);
     setEtaResult(null);
+    setReservationDest(null);
+    setReservationError(null);
+    setReservationStatus(null);
 
     if (!labeledVehicles.length) {
       setEtaError("No active shuttles in this direction.");
@@ -360,6 +423,86 @@ export default function RouteDetailScreen({ route }: any) {
     }
   };
 
+  // ---------- Reservation: confirm handler ----------
+  const handleReserveConfirm = async () => {
+    if (
+      !selectedStop ||
+      !reservationDest ||
+      typeof selectedStop.sequence !== "number" ||
+      typeof reservationDest.sequence !== "number"
+    ) {
+      return;
+    }
+
+    if (myReservation) {
+      setReservationError(
+        "You already have an active reservation. Please cancel it first."
+      );
+      return;
+    }
+
+    setReservationSaving(true);
+    setReservationError(null);
+    setReservationStatus(null);
+
+    try {
+      const body = {
+        direction,
+        source_stop_id:
+          selectedStop.stop_id ||
+          selectedStop.id ||
+          `${routeData.id}_${direction}_${selectedStop.sequence}`,
+        dest_stop_id:
+          reservationDest.stop_id ||
+          reservationDest.id ||
+          `${routeData.id}_${direction}_${reservationDest.sequence}`,
+        source_sequence: selectedStop.sequence,
+        dest_sequence: reservationDest.sequence,
+      };
+
+      await http.post(`/routes/${routeData.id}/reservations`, body);
+
+      await refreshReservationSummary(routeData.id, direction);
+      await refreshMyReservation(routeData.id, direction);
+
+      setReservationStatus(
+        `Reserved from ${selectedStop.stop_name} → ${reservationDest.stop_name}`
+      );
+    } catch (err: any) {
+      console.warn("Reservation create error:", err);
+      const msg =
+        err?.response?.data?.error ||
+        "Failed to create reservation.";
+      setReservationError(msg);
+    } finally {
+      setReservationSaving(false);
+    }
+  };
+
+  // ---------- Reservation: cancel handler ----------
+  const handleCancelMyReservation = async () => {
+    if (!myReservation) return;
+    setReservationSaving(true);
+    setReservationError(null);
+    setReservationStatus(null);
+    try {
+      await http.delete(`/routes/${routeData.id}/reservations/my`, {
+        params: { direction },
+      });
+      await refreshReservationSummary(routeData.id, direction);
+      await refreshMyReservation(routeData.id, direction);
+      setReservationStatus("Your reservation has been cancelled.");
+    } catch (err: any) {
+      console.warn("Cancel reservation error:", err);
+      setReservationError(
+        err?.response?.data?.error ||
+          "Failed to cancel reservation."
+      );
+    } finally {
+      setReservationSaving(false);
+    }
+  };
+
   // choose what to draw as the colored line
   const polylineCoords =
     shapePoints.length > 1
@@ -368,6 +511,30 @@ export default function RouteDetailScreen({ route }: any) {
           longitude: p.lon,
         }))
       : [];
+
+  // Upcoming stops (for destination selection) – only after the selected stop
+  const upcomingStops =
+    selectedStop && typeof selectedStop.sequence === "number"
+      ? stops.filter(
+          (s) =>
+            typeof s.sequence === "number" &&
+            s.sequence > selectedStop.sequence
+        )
+      : [];
+
+  // Base vehicle occupancy & capacity for occupancy display
+  const baseBus = labeledVehicles[0];
+  const baseOcc =
+    typeof baseBus?.occupancy === "number" ? baseBus.occupancy : 0;
+  const baseCap =
+    typeof baseBus?.capacity === "number" ? baseBus.capacity : 0;
+
+  const waitingHere =
+    selectedStop && typeof selectedStop.sequence === "number"
+      ? reservationSummary[selectedStop.sequence] ?? 0
+      : 0;
+
+  const estimatedOcc = baseOcc + waitingHere;
 
   return (
     <View style={styles.container}>
@@ -432,7 +599,7 @@ export default function RouteDetailScreen({ route }: any) {
           />
         )}
 
-        {/* Stop Markers (tap for ETA) */}
+        {/* Stop Markers (tap for ETA + reservation) */}
         {validStops.map((s, i) => (
           <Marker
             key={`${s.stop_name}_${i}`}
@@ -486,7 +653,7 @@ export default function RouteDetailScreen({ route }: any) {
           <Text style={styles.info}>No active buses in this direction.</Text>
         )}
 
-        {/* Selected stop + ETA section */}
+        {/* Selected stop + ETA + reservations section */}
         {selectedStop && (
           <View style={{ marginTop: 8 }}>
             <Text style={styles.info}>
@@ -495,6 +662,8 @@ export default function RouteDetailScreen({ route }: any) {
                 {selectedStop.stop_name}
               </Text>
             </Text>
+
+            {/* ETA display */}
             {etaLoading && (
               <Text style={styles.info}>⏳ Computing ETA…</Text>
             )}
@@ -517,6 +686,122 @@ export default function RouteDetailScreen({ route }: any) {
                 (via {etaResult.vehicleLabel})
               </Text>
             )}
+
+            {/* Actual vs estimated occupancy at this stop */}
+            <Text style={styles.info}>
+              🧍 Actual occupancy (driver): {baseOcc}/
+              {baseCap || "?"}
+            </Text>
+            <Text style={styles.info}>
+              🔮 Estimated occupancy at this stop (with reservations):{" "}
+              {estimatedOcc}/{baseCap || "?"}
+            </Text>
+
+            {/* Existing reservation info */}
+            {myReservation && (
+              <Text style={[styles.info, { marginTop: 4 }]}>
+                ✅ Your current reservation:{" "}
+                {myReservation.source_sequence} →{" "}
+                {myReservation.dest_sequence} (route {myReservation.route_id})
+              </Text>
+            )}
+
+            {/* Reservation UI */}
+            <View style={{ marginTop: 6 }}>
+              <Text style={styles.info}>
+                🪑 Do you want to reserve a seat from this stop?
+              </Text>
+              {myReservation && (
+                <Text style={[styles.info, { color: "#b45309" }]}>
+                  You already have an active reservation. You must cancel
+                  it before creating a new one.
+                </Text>
+              )}
+              {upcomingStops.length === 0 ? (
+                <Text style={styles.info}>
+                  No further stops in this direction to reserve.
+                </Text>
+              ) : (
+                <>
+                  <Text style={[styles.info, { fontWeight: "600" }]}>
+                    Choose your destination stop:
+                  </Text>
+                  <View style={{ flexDirection: "row", flexWrap: "wrap" }}>
+                    {upcomingStops.map((s: any) => (
+                      <TouchableOpacity
+                        key={`${s.stop_name}_${s.sequence}`}
+                        style={[
+                          styles.destChip,
+                          reservationDest?.sequence === s.sequence && {
+                            backgroundColor: "#e5e7eb",
+                            borderColor: color,
+                          },
+                        ]}
+                        onPress={() => setReservationDest(s)}
+                      >
+                        <Text
+                          style={{
+                            fontSize: 12,
+                            fontWeight:
+                              reservationDest?.sequence === s.sequence
+                                ? "700"
+                                : "500",
+                          }}
+                        >
+                          {s.stop_name}
+                        </Text>
+                      </TouchableOpacity>
+                    ))}
+                  </View>
+
+                  <TouchableOpacity
+                    style={[
+                      styles.reserveButton,
+                      (!reservationDest || reservationSaving || !!myReservation) && {
+                        opacity: 0.6,
+                      },
+                    ]}
+                    disabled={
+                      !reservationDest || reservationSaving || !!myReservation
+                    }
+                    onPress={handleReserveConfirm}
+                  >
+                    <Text style={styles.reserveButtonText}>
+                      {reservationSaving
+                        ? "Saving..."
+                        : "Confirm reservation"}
+                    </Text>
+                  </TouchableOpacity>
+                </>
+              )}
+
+              {/* Cancel my reservation */}
+              {myReservation && (
+                <TouchableOpacity
+                  style={[
+                    styles.cancelButton,
+                    reservationSaving && { opacity: 0.6 },
+                  ]}
+                  disabled={reservationSaving}
+                  onPress={handleCancelMyReservation}
+                >
+                  <Text style={styles.cancelButtonText}>
+                    Cancel my reservation
+                  </Text>
+                </TouchableOpacity>
+              )}
+
+              {reservationError && (
+                <Text style={[styles.info, { color: "#b91c1c" }]}>
+                  {reservationError}
+                </Text>
+              )}
+              {reservationStatus && (
+                <Text style={[styles.info, { color: "#16a34a" }]}>
+                  {reservationStatus}
+                </Text>
+              )}
+            </View>
           </View>
         )}
       </View>
@@ -555,4 +840,40 @@ const styles = StyleSheet.create({
     marginHorizontal: 6,
   },
   toggleText: { fontWeight: "600", fontSize: 14 },
+  destChip: {
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: "#d1d5db",
+    marginRight: 6,
+    marginTop: 4,
+    backgroundColor: "#f3f4f6",
+  },
+  reserveButton: {
+    marginTop: 8,
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    borderRadius: 8,
+    backgroundColor: "#2563eb",
+    alignSelf: "flex-start",
+  },
+  reserveButtonText: {
+    color: "#fff",
+    fontWeight: "600",
+    fontSize: 13,
+  },
+  cancelButton: {
+    marginTop: 6,
+    paddingVertical: 6,
+    paddingHorizontal: 10,
+    borderRadius: 8,
+    backgroundColor: "#ef4444",
+    alignSelf: "flex-start",
+  },
+  cancelButtonText: {
+    color: "#fff",
+    fontWeight: "600",
+    fontSize: 13,
+  },
 });

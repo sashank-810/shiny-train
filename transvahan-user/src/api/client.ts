@@ -1,7 +1,7 @@
-// src/api/client.ts
+// transvahan-user/src/api/client.ts
 /**
  * src/api/client.ts
- * FINAL MERGED VERSION ✅ (adds sendDemand + getDriverAssignment)
+ * FINAL MERGED VERSION ✅ (adds sendDemand + getDriverAssignment + subscribeReservations)
  */
 import axios from "axios";
 import AsyncStorage from "@react-native-async-storage/async-storage";
@@ -89,6 +89,7 @@ export const apiClient: API & {
     occupancy?: number;
   }) => Promise<any>;
   getDriverAssignment?: () => Promise<any>;
+  subscribeReservations?: (cb: (msg: any) => void) => Promise<() => void>;
 } = {
   async login(body: LoginRequest) {
     const { data } = await http.post<LoginResponse>(endpoints.login, body);
@@ -128,7 +129,20 @@ export const apiClient: API & {
   async subscribeAlerts(cb) {
     console.log("🔔 [WS] Subscribing to alerts via ws.ts ...");
     const disconnect = await wsConnect((msg) => {
-      if (["alert", "alert_created"].includes(msg.type)) cb(msg);
+      if (["alert", "alert_created", "alert_resolved", "alert_deleted"].includes(msg.type)) {
+        cb(msg);
+      }
+    });
+    return disconnect;
+  },
+
+  // NEW: reservation + heat WebSocket subscription
+  async subscribeReservations(cb) {
+    console.log("🪑 [WS] Subscribing to reservations via ws.ts ...");
+    const disconnect = await wsConnect((msg) => {
+      if (msg.type === "reservation_update" || msg.type === "heat_update") {
+        cb(msg);
+      }
     });
     return disconnect;
   },
