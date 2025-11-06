@@ -1,0 +1,167 @@
+name: CI
+
+on:
+  push:
+    branches: [postmid1, dev]
+  pull_request:
+    branches: [postmid1, dev]
+
+jobs:
+  # 1) Admin Portal (React + Vite + TS)
+  admin-portal:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: admin-portal
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: admin-portal/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run tests
+        run: npm test --if-present
+
+      - name: Build
+        run: npm run build --if-present
+
+  # 2) User app (React Native / Expo style)
+  transvahan-user:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: transvahan-user
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: transvahan-user/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run tests
+        run: npm test --if-present
+
+      # For RN apps, "build" might be lint or typecheck in CI
+      - name: Build / Typecheck
+        run: npm run build --if-present || npm run typecheck --if-present
+
+  # 3) Cloud Chat frontend
+  cloud-chat:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: cloud-chat
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: cloud-chat/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run tests
+        run: npm test --if-present
+
+      - name: Build
+        run: npm run build --if-present
+
+  # 4) Backend (Node.js / Express)
+  backend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      # If you have lint:
+      - name: Lint
+        run: npm run lint --if-present
+
+      # If you have tests:
+      - name: Test
+        run: npm test --if-present
+
+  # 5) ETA microservice (FastAPI or similar in eta-service/)
+  eta-service:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: eta-service
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      # Basic sanity check that the app at least imports
+      - name: Import check
+        run: python -m py_compile app.py
+
+      # Later you can add pytest when you have tests:
+      # - name: Run tests
+      #   run: pytest
+
+  # 6) ETA model package (transvahan-eta/)
+  transvahan-eta:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: transvahan-eta
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install -e .
+
+      - name: Run tests
+        run: pytest -q
