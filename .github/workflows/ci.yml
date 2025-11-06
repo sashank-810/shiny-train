@@ -2,9 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [main, dev]
+    branches: [postmid1, dev]
   pull_request:
-    branches: [main, dev]
+    branches: [postmid1, dev]
 
 jobs:
   # 1) Admin Portal (React + Vite + TS)
