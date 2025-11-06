@@ -158,7 +158,8 @@ function useMapController() {
   };
 }
 
-function hashStops(stops: Stop[]) {
+function hashStops(stops?: Stop[]) {
+  if (!stops || !stops.length) return "";
   return stops
     .map((s) =>
       `${s.location.latitude.toFixed(6)},${s.location.longitude.toFixed(6)}`
@@ -167,19 +168,19 @@ function hashStops(stops: Stop[]) {
 }
 
 export default function RouteMapEditor(props: {
-  stops: Stop[];
+  stops?: Stop[];                      // 🔹 now optional
   primaryColor?: string;
   overlays?: OverlayRoute[];
   vehicles?: Vehicle[];
-  demands?: DemandPoint[]; // 🔥 new
+  demands?: DemandPoint[];
   onMapClick(lat: number, lon: number): void;
-  onMarkerMove?(stop_id: string, lat: number, lon: number): void; // not used but kept for compatibility
+  onMarkerMove?(stop_id: string, lat: number, lon: number): void;
   onRenameStop(stop_id: string): void;
   onDeleteStop(stop_id: string): void;
   loading?: boolean;
 }) {
   const {
-    stops,
+    stops = [],                         // 🔹 default to []
     overlays = [],
     vehicles = [],
     demands = [],
@@ -190,14 +191,15 @@ export default function RouteMapEditor(props: {
     loading,
   } = props;
 
-  // ----- Initial center (uncontrolled after mount) -----
+  // ----- Initial center (robust to empty/undefined) -----
   const initialCenter = useMemo<[number, number]>(() => {
-    if (stops.length)
+    if (stops && stops.length) {
       return [stops[0].location.latitude, stops[0].location.longitude];
+    }
     const ov = overlays.find((o) => o.to.length);
     if (ov) return [ov.to[0].location.latitude, ov.to[0].location.longitude];
     return [12.9716, 77.5946]; // Bengaluru fallback
-  }, []); // compute once
+  }, [stops, overlays]);
 
   // ----- Pause auto-fit when user interacts -----
   const userTouchedRef = useRef(false);
@@ -225,7 +227,7 @@ export default function RouteMapEditor(props: {
     useEffect(() => {
       const h = hashStops(stops);
       const changed = h !== prevStopsHashRef.current;
-      if (changed && !userTouchedRef.current) {
+      if (changed && !userTouchedRef.current && stops && stops.length) {
         const latlngs = stops.map(
           (s) => [s.location.latitude, s.location.longitude] as [number, number]
         );
@@ -280,17 +282,16 @@ export default function RouteMapEditor(props: {
     }
   };
 
-  const latlngs = (arr: Stop[]) =>
+  const latlngs = (arr: Stop[] = []) =>
     arr.map(
       (s) => [s.location.latitude, s.location.longitude] as [number, number]
     );
 
-  // ---------- SMOOTHED VEHICLES (fixes blinking when parent sends [])
+  // ---------- SMOOTHED VEHICLES ----------
   const [smoothedVehicles, setSmoothedVehicles] = useState<Vehicle[]>([]);
   useEffect(() => {
     setSmoothedVehicles((prev) => {
       if (!vehicles || vehicles.length === 0) {
-        // don't clear to avoid blink when feed briefly empty
         return prev;
       }
       return vehicles;
@@ -300,7 +301,6 @@ export default function RouteMapEditor(props: {
   // ---------- Helper to safely read vehicle coordinates ----------
   const resolvedVehicles = useMemo(() => {
     return (smoothedVehicles || []).map((v) => {
-      // latitude
       const latRaw =
         typeof v.lat === "number"
           ? v.lat
@@ -310,7 +310,6 @@ export default function RouteMapEditor(props: {
           ? v.location.latitude
           : undefined;
 
-      // longitude: accept lon, lng, location.lon, location.lng, location.longitude
       const lngRaw =
         typeof v.lon === "number"
           ? v.lon
@@ -378,6 +377,10 @@ export default function RouteMapEditor(props: {
     }[];
   }, [demands]);
 
+  // ---------- Google-style tiles (Leaflet) ----------
+  const GOOGLE_TILES =
+    "https://mt1.google.com/vt/lyrs=m&x={x}&y={y}&z={z}";
+
   return (
     <div className="route-map-editor" style={{ position: "relative" }}>
       {/* Kill Leaflet fade animation for markers to avoid flicker */}
@@ -423,17 +426,18 @@ export default function RouteMapEditor(props: {
         </button>
       </form>
 
-      {/* NOTE: pass center/zoom once; don't control afterwards */}
       <MapContainer
         center={initialCenter as any}
         zoom={14}
         style={{ width: "100%", height: "100%" }}
         scrollWheelZoom
       >
+        {/* 🔁 Switched from OpenStreetMap to Google-style tiles */}
         <TileLayer
-          attribution="&copy; OpenStreetMap contributors"
-          url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
+          attribution="Map data © Google"
+          url={GOOGLE_TILES}
         />
+
         <GrabController />
         <ClickCatcher />
         <Controller />
@@ -463,7 +467,7 @@ export default function RouteMapEditor(props: {
         ))}
 
         {/* Main editable route polyline */}
-        {stops.length > 1 && (
+        {stops && stops.length > 1 && (
           <Polyline
             positions={latlngs(stops) as any}
             pathOptions={{
@@ -474,78 +478,78 @@ export default function RouteMapEditor(props: {
           />
         )}
 
-        {/* Route stop markers (non-draggable) with right-click confirmation */}
-        {stops.map((s) => {
-          const pos: [number, number] = [
-            s.location.latitude,
-            s.location.longitude,
-          ];
-          return (
-            <Marker
-              key={s.stop_id}
-              position={pos}
-              icon={stopIcon}
-              eventHandlers={{
-                click: () => onRenameStop(s.stop_id!),
-                contextmenu: (e) => {
-                  // ✅ Confirm before deleting
-                  e.originalEvent?.preventDefault();
-                  e.originalEvent?.stopPropagation();
-                  const ok = window.confirm(
-                    `Delete stop "${s.stop_name}"? This cannot be undone.`
-                  );
-                  if (ok) {
-                    onDeleteStop(s.stop_id!);
-                  }
-                },
-              }}
-            >
-              <Popup>
-                <div
-                  style={{ minWidth: 160 }}
-                  onClick={(e) => e.stopPropagation()} // prevent bubbling to map
-                >
-                  <div style={{ fontWeight: 700, marginBottom: 6 }}>
-                    {s.stop_name}
-                  </div>
-                  <div style={{ fontSize: 12, color: "#444" }}>
-                    {s.location.latitude.toFixed(5)},{" "}
-                    {s.location.longitude.toFixed(5)}
-                  </div>
+        {/* Route stop markers */}
+        {stops &&
+          stops.map((s) => {
+            const pos: [number, number] = [
+              s.location.latitude,
+              s.location.longitude,
+            ];
+            return (
+              <Marker
+                key={s.stop_id}
+                position={pos}
+                icon={stopIcon}
+                eventHandlers={{
+                  click: () => onRenameStop(s.stop_id!),
+                  contextmenu: (e) => {
+                    e.originalEvent?.preventDefault();
+                    e.originalEvent?.stopPropagation();
+                    const ok = window.confirm(
+                      `Delete stop "${s.stop_name}"? This cannot be undone.`
+                    );
+                    if (ok) {
+                      onDeleteStop(s.stop_id!);
+                    }
+                  },
+                }}
+              >
+                <Popup>
                   <div
-                    style={{
-                      marginTop: 8,
-                      display: "flex",
-                      gap: 8,
-                    }}
+                    style={{ minWidth: 160 }}
+                    onClick={(e) => e.stopPropagation()}
                   >
-                    <button
-                      className="btn xs"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onRenameStop(s.stop_id!);
+                    <div style={{ fontWeight: 700, marginBottom: 6 }}>
+                      {s.stop_name}
+                    </div>
+                    <div style={{ fontSize: 12, color: "#444" }}>
+                      {s.location.latitude.toFixed(5)},{" "}
+                      {s.location.longitude.toFixed(5)}
+                    </div>
+                    <div
+                      style={{
+                        marginTop: 8,
+                        display: "flex",
+                        gap: 8,
                       }}
                     >
-                      Rename
-                    </button>
-                    <button
-                      className="btn xs danger"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        const ok = window.confirm(
-                          `Delete stop "${s.stop_name}"? This cannot be undone.`
-                        );
-                        if (ok) onDeleteStop(s.stop_id!);
-                      }}
-                    >
-                      Delete
-                    </button>
+                      <button
+                        className="btn xs"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onRenameStop(s.stop_id!);
+                        }}
+                      >
+                        Rename
+                      </button>
+                      <button
+                        className="btn xs danger"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          const ok = window.confirm(
+                            `Delete stop "${s.stop_name}"? This cannot be undone.`
+                          );
+                          if (ok) onDeleteStop(s.stop_id!);
+                        }}
+                      >
+                        Delete
+                      </button>
+                    </div>
                   </div>
-                </div>
-              </Popup>
-            </Marker>
-          );
-        })}
+                </Popup>
+              </Marker>
+            );
+          })}
 
         {/* Temporary pin after search/map click → confirm add */}
         {temp && (
@@ -553,7 +557,7 @@ export default function RouteMapEditor(props: {
             <Popup>
               <div
                 style={{ minWidth: 160 }}
-                onClick={(e) => e.stopPropagation()} // ✅ prevent map click beneath popup
+                onClick={(e) => e.stopPropagation()}
               >
                 <div style={{ fontWeight: 700, marginBottom: 6 }}>
                   Add this as a stop?
@@ -593,14 +597,12 @@ export default function RouteMapEditor(props: {
           </Marker>
         )}
 
-        {/* Live vehicles for this line & direction */}
+        {/* Live vehicles */}
         {resolvedVehicles.map((v) => {
           const lat = v._lat;
           const lng = v._lng;
           if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
-
           const pos: [number, number] = [lat, lng];
-          // ✅ stable key based only on identity (no coords)
           const key = String(
             v.id || v.vehicle_id || v.plateNo || "vehicle"
           );
