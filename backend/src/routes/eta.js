@@ -55,7 +55,7 @@ export default function etaRoutes(/* db (unused for now) */) {
       const dow = (jsDay + 6) % 7;
       const hour = new Date().getHours();
 
-      // simple defaults; FastAPI recomputes remaining_distance internally
+      // We still build a payload including these fields; Google Maps ignores them.
       const payload = {
         current_lat,
         current_lon,
@@ -63,11 +63,12 @@ export default function etaRoutes(/* db (unused for now) */) {
         target_lon,
         route_id: String(route_id),
         stop_id: String(stop_id),
-        speed_mps: 6.0, // ~21.6 km/h shuttle
-        delta_t_from_start_s: 300.0, // 5 minutes since trip start (approx)
-        baseline_eta_s: 220.0, // neutral baseline; model learns residuals
+        speed_mps: 6.0,
+        delta_t_from_start_s: 300.0,
+        baseline_eta_s: 220.0,
         hour_bin: hour,
         dow,
+        vehicle_label: vehicle_label || null,
       };
 
       const etaRes = await getETAGeo(payload);
@@ -81,7 +82,10 @@ export default function etaRoutes(/* db (unused for now) */) {
       });
     } catch (err) {
       console.error("❌ ETA /stop error:", err);
-      res.status(500).json({ error: "Failed to compute ETA" });
+      res.status(500).json({
+        error: "Failed to compute ETA",
+        details: err?.message || String(err),
+      });
     }
   });
 

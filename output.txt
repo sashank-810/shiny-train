@@ -6,6 +6,7 @@
 │   ├── src
 │   │   ├── App.tsx
 │   │   ├── components
+│   │   │   ├── DemandLayer.tsx
 │   │   │   ├── DemandLegend.tsx
 │   │   │   ├── DemandTick.tsx
 │   │   │   ├── RouteMapEditor.tsx
@@ -17,6 +18,7 @@
 │   │   ├── index.tsx
 │   │   ├── routes
 │   │   │   ├── AdminLogin.tsx
+│   │   │   ├── Assignments.tsx
 │   │   │   ├── Dashboard.tsx
 │   │   │   ├── Drivers.tsx
 │   │   │   ├── Notifications.tsx
@@ -27,6 +29,7 @@
 │   │   ├── services
 │   │   │   ├── admin.ts
 │   │   │   ├── api.ts
+│   │   │   ├── assignments.ts
 │   │   │   ├── live.ts
 │   │   │   └── routes.ts
 │   │   ├── styles
@@ -55,8 +58,10 @@
 │   │   ├── routes
 │   │   │   ├── admin.js
 │   │   │   ├── alerts.js
+│   │   │   ├── assignment.js
 │   │   │   ├── auth.js
 │   │   │   ├── driver.js
+│   │   │   ├── eta.js
 │   │   │   ├── feedback.js
 │   │   │   ├── live.js
 │   │   │   ├── notifications.js
@@ -67,11 +72,14 @@
 │   │   │   └── vehicle.js
 │   │   ├── server.js
 │   │   ├── services
+│   │   │   ├── assignmentService.js
 │   │   │   ├── etaService.js
 │   │   │   ├── mailer.js
-│   │   │   └── optService.js
+│   │   │   ├── optService.js
+│   │   │   └── tripSynthesizer.js
 │   │   └── utils
 │   │       ├── geo.js
+│   │       ├── googleDirections.js
 │   │       └── mailer.js
 │   └── updated_routes2.json
 ├── cloud-chat
@@ -134,32 +142,119 @@
 ├── readme.md
 ├── transvahan-eta
 │   ├── configs
-│   │   ├── features.yaml
-│   │   └── train.yaml
+│   │   ├── data.yaml
+│   │   ├── eval.yaml
+│   │   ├── model_deepr.yaml
+│   │   └── train_local.yaml
 │   ├── data
-│   │   └── readme.md
-│   ├── outputs
-│   │   ├── checkpoints
-│   │   └── exports
+│   │   └── processed
+│   │       ├── test.csv
+│   │       ├── train.csv
+│   │       ├── trips_train.csv
+│   │       └── val.csv
+│   ├── experiments
+│   │   └── eta_plots
+│   │       ├── abs_error_hist_baseline_vs_model.png
+│   │       ├── abs_error_hist_model.png
+│   │       ├── error_vs_distance_scatter.png
+│   │       └── pred_vs_true_scatter.png
+│   ├── models
+│   │   ├── deepr_eta_best.pt
+│   │   └── feature_meta.yaml
+│   ├── outputeta.txt
+│   ├── pyproject.toml
+│   ├── README.md
+│   ├── requirements.txt
 │   ├── scripts
-│   │   ├── export_onnx.sh
-│   │   ├── prepare_training_data.py
-│   │   └── run_train.sh
-│   └── src
-│       ├── featurizer
-│       │   ├── bucketizers.py
-│       │   ├── build_feature_spec.py
-│       │   ├── geohash_hashing.py
-│       │   └── __init__.py
-│       ├── model
-│       │   ├── deepr_eta.py
-│       │   ├── export.py
-│       │   └── loss.py
-│       └── train
-│           ├── dataset.py
-│           ├── main.py
-│           ├── metrics.py
-│           └── trainer.py
+│   │   ├── evaluate_local.sh
+│   │   ├── plot_eta_eval.py
+│   │   ├── plot_local.sh
+│   │   ├── prepare_data.py
+│   │   ├── smoke_infer.py
+│   │   └── train_local.sh
+│   ├── src
+│   │   ├── transvahan_eta
+│   │   │   ├── config
+│   │   │   │   ├── load_config.py
+│   │   │   │   └── __pycache__
+│   │   │   │       ├── load_config.cpython-311.pyc
+│   │   │   │       ├── load_config.cpython-312.pyc
+│   │   │   │       └── load_config.cpython-313.pyc
+│   │   │   ├── data
+│   │   │   │   ├── clean.py
+│   │   │   │   ├── load_raw.py
+│   │   │   │   ├── __pycache__
+│   │   │   │   │   ├── clean.cpython-311.pyc
+│   │   │   │   │   ├── load_raw.cpython-311.pyc
+│   │   │   │   │   └── split.cpython-311.pyc
+│   │   │   │   └── split.py
+│   │   │   ├── evaluation
+│   │   │   │   ├── calibration.py
+│   │   │   │   ├── evaluate_cli.py
+│   │   │   │   ├── metrics.py
+│   │   │   │   ├── plots.py
+│   │   │   │   └── __pycache__
+│   │   │   │       ├── evaluate_cli.cpython-311.pyc
+│   │   │   │       ├── evaluate_cli.cpython-313.pyc
+│   │   │   │       └── metrics.cpython-311.pyc
+│   │   │   ├── features
+│   │   │   │   ├── bucketizers.py
+│   │   │   │   ├── build_feature_spec.py
+│   │   │   │   ├── featurize.py
+│   │   │   │   ├── geohash_hashing.py
+│   │   │   │   └── __pycache__
+│   │   │   │       ├── bucketizers.cpython-311.pyc
+│   │   │   │       ├── build_feature_spec.cpython-311.pyc
+│   │   │   │       ├── featurize.cpython-311.pyc
+│   │   │   │       └── geohash_hashing.cpython-312.pyc
+│   │   │   ├── __init__.py
+│   │   │   ├── llm_tools
+│   │   │   │   └── eta_tool_langchain.py
+│   │   │   ├── models
+│   │   │   │   ├── deepr_eta.py
+│   │   │   │   ├── deepr_eta_wrapper.py
+│   │   │   │   ├── loss.py
+│   │   │   │   └── __pycache__
+│   │   │   │       ├── deepr_eta.cpython-311.pyc
+│   │   │   │       ├── deepr_eta.cpython-312.pyc
+│   │   │   │       ├── deepr_eta_wrapper.cpython-311.pyc
+│   │   │   │       └── loss.cpython-311.pyc
+│   │   │   ├── __pycache__
+│   │   │   │   ├── __init__.cpython-311.pyc
+│   │   │   │   ├── __init__.cpython-312.pyc
+│   │   │   │   └── __init__.cpython-313.pyc
+│   │   │   ├── serving
+│   │   │   │   ├── fastapi_app.py
+│   │   │   │   ├── onnx_infer.py
+│   │   │   │   └── __pycache__
+│   │   │   │       ├── fastapi_app.cpython-312.pyc
+│   │   │   │       └── onnx_infer.cpython-312.pyc
+│   │   │   ├── training
+│   │   │   │   ├── dataset.py
+│   │   │   │   ├── __pycache__
+│   │   │   │   │   ├── dataset.cpython-311.pyc
+│   │   │   │   │   ├── train_cli.cpython-311.pyc
+│   │   │   │   │   ├── train_cli.cpython-313.pyc
+│   │   │   │   │   └── trainer.cpython-311.pyc
+│   │   │   │   ├── train_cli.py
+│   │   │   │   └── trainer.py
+│   │   │   └── utils
+│   │   │       ├── geo_utils.py
+│   │   │       └── __pycache__
+│   │   │           └── geo_utils.cpython-312.pyc
+│   │   └── transvahan_eta.egg-info
+│   │       ├── dependency_links.txt
+│   │       ├── PKG-INFO
+│   │       ├── SOURCES.txt
+│   │       └── top_level.txt
+│   └── tests
+│       ├── __pycache__
+│       │   ├── test_featurizer.cpython-312-pytest-7.4.4.pyc
+│       │   ├── test_model_forward.cpython-312-pytest-7.4.4.pyc
+│       │   └── test_overfit_small_batch.cpython-312-pytest-7.4.4.pyc
+│       ├── test_featurizer.py
+│       ├── test_model_forward.py
+│       └── test_overfit_small_batch.py
 └── transvahan-user
     ├── app.config.ts
     ├── App.tsx
@@ -171,6 +266,7 @@
     │   │   ├── alerts-utils.ts
     │   │   ├── client.ts
     │   │   ├── endpoints.ts
+    │   │   ├── eta.ts
     │   │   ├── mockServer.ts
     │   │   ├── types.ts
     │   │   └── ws.ts
@@ -181,6 +277,7 @@
     │   │   ├── authContext.tsx
     │   │   └── authService.ts
     │   ├── components
+    │   │   ├── BusMarker.tsx
     │   │   ├── DemandIndicator.tsx
     │   │   ├── ErrorState.tsx
     │   │   ├── Loading.tsx
@@ -220,9 +317,10 @@
     │   ├── types
     │   │   └── index.ts
     │   └── utils
+    │       ├── googleDirections.ts
     │       ├── haversine.ts
     │       ├── role.ts
     │       └── time.ts
     └── tsconfig.json
 
-48 directories, 178 files
+68 directories, 256 files

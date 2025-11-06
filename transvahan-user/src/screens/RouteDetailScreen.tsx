@@ -7,7 +7,11 @@ import {
   ActivityIndicator,
   TouchableOpacity,
 } from "react-native";
-import MapView, { Marker, Polyline, UrlTile } from "react-native-maps";
+import MapView, {
+  Marker,
+  Polyline,
+  PROVIDER_GOOGLE,
+} from "react-native-maps";
 import { apiClient as client, http } from "../api/client";
 import BusMarker from "../components/BusMarker";
 import haversine from "../utils/haversine";
@@ -26,7 +30,7 @@ function computeBearing(a: LatLng, b: LatLng): number {
   const φ2 = toRad(b.latitude);
   const Δλ = toRad(b.longitude - a.longitude);
 
-  const y = Math.sin(Δλ) * Math.cos(φ2);
+  const y = Math.sin(Δλ) * cos(φ2);
   const x =
     Math.cos(φ1) * Math.sin(φ2) -
     Math.sin(φ1) * Math.cos(φ2) * Math.cos(Δλ);
@@ -81,6 +85,7 @@ export default function RouteDetailScreen({ route }: any) {
   const [etaResult, setEtaResult] = useState<{
     etaMin: number;
     vehicleLabel: string;
+    distanceText?: string | null;
   } | null>(null);
 
   // store last position per vehicle to compute heading
@@ -127,17 +132,14 @@ export default function RouteDetailScreen({ route }: any) {
     })();
   }, [routeData.id, routeData.name]);
 
-  // 🔹 Load road-following shape from backend (OSRM-based)
+  // 🔹 Load road-following shape from backend (Google Directions–based)
   useEffect(() => {
     let cancelled = false;
     (async () => {
       try {
-        const { data } = await http.get(
-          `/routes/${routeData.id}/shape`,
-          {
-            params: { direction },
-          }
-        );
+        const { data } = await http.get(`/routes/${routeData.id}/shape`, {
+          params: { direction },
+        });
         if (cancelled) return;
         if (data && Array.isArray(data.points)) {
           setShapePoints(
@@ -167,23 +169,18 @@ export default function RouteDetailScreen({ route }: any) {
       try {
         const { data } = await http.get("/routes/drivers");
         if (Array.isArray(data?.vehicles)) {
-          setVehicles(
-            data.vehicles.map((v: any) => normalizeVehicle(v))
-          );
+          setVehicles(data.vehicles.map((v: any) => normalizeVehicle(v)));
         }
 
         disconnect = await client.subscribeVehicles((msg: any) => {
           if (msg.type === "vehicle" && msg.data) {
             const incoming = normalizeVehicle(msg.data);
             const key =
-              incoming.vehicle_id ||
-              incoming.plateNo ||
-              incoming.id;
+              incoming.vehicle_id || incoming.plateNo || incoming.id;
 
             setVehicles((prev: any[]) => {
               const idx = prev.findIndex(
-                (p) =>
-                  (p.vehicle_id || p.plateNo || p.id) === key
+                (p) => (p.vehicle_id || p.plateNo || p.id) === key
               );
               if (idx !== -1) {
                 const copy = [...prev];
@@ -256,7 +253,6 @@ export default function RouteDetailScreen({ route }: any) {
 
   // ---------- ETA helpers ----------
 
-  // coarse “progress along route” from first stop — only for ahead/behind check
   const distanceFromStart = (lat: number, lon: number) =>
     haversine(start.lat, start.lon, lat, lon);
 
@@ -290,20 +286,13 @@ export default function RouteDetailScreen({ route }: any) {
     );
 
     if (!aheadVehicles.length) {
-      setEtaError(
-        "All active shuttles have already passed this stop."
-      );
+      setEtaError("All active shuttles have already passed this stop.");
       return;
     }
 
     // choose nearest ahead vehicle to this stop
     let best = aheadVehicles[0];
-    let bestDist = haversine(
-      stop.lat,
-      stop.lon,
-      best.lat,
-      best.lon
-    );
+    let bestDist = haversine(stop.lat, stop.lon, best.lat, best.lon);
     for (let i = 1; i < aheadVehicles.length; i++) {
       const v = aheadVehicles[i];
       const d = haversine(stop.lat, stop.lon, v.lat, v.lon);
@@ -313,8 +302,7 @@ export default function RouteDetailScreen({ route }: any) {
       }
     }
 
-    const vehicleLabel =
-      best.vehicle_id || best.plateNo || best.id || "Bus";
+    const vehicleLabel = best.vehicle_id || best.plateNo || best.id || "Bus";
 
     setEtaLoading(true);
     try {
@@ -329,19 +317,39 @@ export default function RouteDetailScreen({ route }: any) {
 
       console.log("🧠 ETA raw response:", etaData);
 
-      const etaMinRaw =
+      // 1️⃣ Backwards compatibility with old ML fields
+      let etaMinRaw: number | null =
         typeof etaData?.predicted_eta_min === "number"
           ? etaData.predicted_eta_min
           : typeof etaData?.predicted_eta_s === "number"
           ? etaData.predicted_eta_s / 60
           : null;
 
+      // 2️⃣ New Google Maps ETA fields
+      if (etaMinRaw == null) {
+        if (typeof etaData?.eta_minutes === "number") {
+          etaMinRaw = etaData.eta_minutes;
+        } else if (typeof etaData?.eta_seconds === "number") {
+          etaMinRaw = etaData.eta_seconds / 60;
+        } else if (typeof etaData?.eta_s === "number") {
+          etaMinRaw = etaData.eta_s / 60;
+        }
+      }
+
       if (etaMinRaw == null || !isFinite(etaMinRaw)) {
         setEtaError("Could not compute ETA for this stop.");
       } else {
+        const distanceText =
+          typeof etaData?.distance_text === "string"
+            ? etaData.distance_text
+            : typeof etaData?.distance_meters === "number"
+            ? `${(etaData.distance_meters / 1000).toFixed(2)} km`
+            : null;
+
         setEtaResult({
           etaMin: etaMinRaw,
           vehicleLabel,
+          distanceText,
         });
       }
     } catch (err: any) {
@@ -352,27 +360,20 @@ export default function RouteDetailScreen({ route }: any) {
     }
   };
 
-  // choose what to draw as the red line
+  // choose what to draw as the colored line
   const polylineCoords =
     shapePoints.length > 1
       ? shapePoints.map((p) => ({
           latitude: p.lat,
           longitude: p.lon,
         }))
-      : validStops.map((s) => ({
-          latitude: s.lat,
-          longitude: s.lon,
-        }));
+      : [];
 
   return (
     <View style={styles.container}>
       {/* Header */}
-      <View
-        style={[styles.headerBar, { backgroundColor: color + "22" }]}
-      >
-        <Text style={[styles.header, { color }]}>
-          {routeData.name} Line
-        </Text>
+      <View style={[styles.headerBar, { backgroundColor: color + "22" }]}>
+        <Text style={[styles.header, { color }]}>{routeData.name} Line</Text>
       </View>
 
       {/* Direction Toggle */}
@@ -411,30 +412,25 @@ export default function RouteDetailScreen({ route }: any) {
         </TouchableOpacity>
       </View>
 
-      {/* Map with OpenStreetMap tiles + road-following polyline */}
+      {/* Map (Google provider) */}
       <MapView
         style={styles.map}
+        provider={PROVIDER_GOOGLE}
         initialRegion={{
           latitude: center.lat,
           longitude: center.lon,
           latitudeDelta: 0.018,
           longitudeDelta: 0.018,
         }}
-        mapType="none"
       >
-        <UrlTile
-          urlTemplate="https://tile.openstreetmap.org/{z}/{x}/{y}.png"
-          maximumZ={19}
-          flipY={false}
-          zIndex={0}
-        />
-
-        <Polyline
-          coordinates={polylineCoords}
-          strokeWidth={6}
-          strokeColor={color}
-          zIndex={1}
-        />
+        {polylineCoords.length > 1 && (
+          <Polyline
+            coordinates={polylineCoords}
+            strokeWidth={6}
+            strokeColor={color}
+            zIndex={1}
+          />
+        )}
 
         {/* Stop Markers (tap for ETA) */}
         {validStops.map((s, i) => (
@@ -442,21 +438,16 @@ export default function RouteDetailScreen({ route }: any) {
             key={`${s.stop_name}_${i}`}
             coordinate={{ latitude: s.lat, longitude: s.lon }}
             title={s.stop_name}
-            pinColor={color}
             onPress={() => handleStopPress(s)}
           />
         ))}
 
         {/* Vehicle Markers → Bus arrow icon with heading */}
         {labeledVehicles.map((v, i) => {
-          if (
-            typeof v.lat !== "number" ||
-            typeof v.lon !== "number"
-          )
+          if (typeof v.lat !== "number" || typeof v.lon !== "number")
             return null;
 
-          const label =
-            v.vehicle_id || v.plateNo || v.id || `bus_${i}`;
+          const label = v.vehicle_id || v.plateNo || v.id || `bus_${i}`;
           const current: LatLng = {
             latitude: v.lat,
             longitude: v.lon,
@@ -475,11 +466,6 @@ export default function RouteDetailScreen({ route }: any) {
         })}
       </MapView>
 
-      {/* OSM attribution (required) */}
-      <View style={styles.attribution}>
-        <Text style={styles.attrText}>© OpenStreetMap contributors</Text>
-      </View>
-
       {/* Info card */}
       <View style={styles.card}>
         <Text style={styles.info}>
@@ -489,19 +475,15 @@ export default function RouteDetailScreen({ route }: any) {
 
         {labeledVehicles.length > 0 ? (
           labeledVehicles.map((v, idx) => {
-            const label =
-              v.vehicle_id || v.plateNo || v.id || "Bus";
+            const label = v.vehicle_id || v.plateNo || v.id || "Bus";
             return (
               <Text key={idx} style={styles.info}>
-                • {label}: {v.status} — {v.occupancy}/{v.capacity}{" "}
-                occupied
+                • {label}: {v.status} — {v.occupancy}/{v.capacity} occupied
               </Text>
             );
           })
         ) : (
-          <Text style={styles.info}>
-            No active buses in this direction.
-          </Text>
+          <Text style={styles.info}>No active buses in this direction.</Text>
         )}
 
         {/* Selected stop + ETA section */}
@@ -517,9 +499,7 @@ export default function RouteDetailScreen({ route }: any) {
               <Text style={styles.info}>⏳ Computing ETA…</Text>
             )}
             {!etaLoading && etaError && (
-              <Text
-                style={[styles.info, { color: "#b91c1c" }]}
-              >
+              <Text style={[styles.info, { color: "#b91c1c" }]}>
                 {etaError}
               </Text>
             )}
@@ -530,7 +510,11 @@ export default function RouteDetailScreen({ route }: any) {
                   0,
                   Math.round(etaResult.etaMin * 10) / 10
                 )}{" "}
-                min (via {etaResult.vehicleLabel})
+                min
+                {etaResult.distanceText
+                  ? ` (${etaResult.distanceText})`
+                  : ""}{" "}
+                (via {etaResult.vehicleLabel})
               </Text>
             )}
           </View>
@@ -556,11 +540,7 @@ const styles = StyleSheet.create({
     shadowRadius: 4,
   },
   info: { fontSize: 14, marginBottom: 4 },
-  loading: {
-    flex: 1,
-    alignItems: "center",
-    justifyContent: "center",
-  },
+  loading: { flex: 1, alignItems: "center", justifyContent: "center" },
   toggleRow: {
     flexDirection: "row",
     justifyContent: "center",
@@ -575,14 +555,4 @@ const styles = StyleSheet.create({
     marginHorizontal: 6,
   },
   toggleText: { fontWeight: "600", fontSize: 14 },
-  attribution: {
-    position: "absolute",
-    right: 8,
-    bottom: 8,
-    backgroundColor: "rgba(255,255,255,0.9)",
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 6,
-  },
-  attrText: { fontSize: 10, color: "#111" },
 });
