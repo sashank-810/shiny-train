@@ -20,6 +20,30 @@ export default function driverRoutes(db, wss) {
     });
   };
 
+  // ---------- Helper: get active assignment for a vehicle ----------
+  // Uses only vehicle_id equality → avoids composite index requirements.
+  const getActiveAssignmentForVehicle = async (vehicleId) => {
+    if (!vehicleId) return null;
+    try {
+      const snap = await db
+        .collection("assignments")
+        .where("vehicle_id", "==", String(vehicleId))
+        .get();
+
+      if (snap.empty) return null;
+
+      // Prefer a doc where active !== false; fallback to first doc.
+      const docs = snap.docs;
+      const preferred =
+        docs.find((d) => d.data().active !== false) || docs[0];
+
+      return { id: preferred.id, ...preferred.data() };
+    } catch (err) {
+      console.error("❌ getActiveAssignmentForVehicle error:", err);
+      return null;
+    }
+  };
+
   // ============================================================
   // ✅ DRIVER LOGIN (Public)
   // ============================================================
@@ -86,12 +110,40 @@ export default function driverRoutes(db, wss) {
   });
 
   // ============================================================
+  // ✅ DRIVER: fetch active assignment (route, direction, vehicle)
+  //    GET /driver/assignment/active?vehicleId=BUS-101
+  // ============================================================
+  router.get("/assignment/active", authenticate, async (req, res) => {
+    try {
+      const { vehicleId } = req.query;
+
+      if (!vehicleId) {
+        // No vehicleId → just say "no active assignment"
+        return res.json(null);
+      }
+
+      const assignment = await getActiveAssignmentForVehicle(vehicleId);
+      return res.json(assignment || null);
+    } catch (err) {
+      console.error("❌ Active assignment fetch error:", err);
+      res.status(500).json({ error: "Failed to fetch assignment" });
+    }
+  });
+
+  // ============================================================
   // ✅ TELEMETRY UPDATE (Protected)
   // ============================================================
   router.post("/telemetry", authenticate, async (req, res) => {
     try {
-      const { vehicleId, lat, lng, occupancy, status, route_id, direction } =
-        req.body;
+      const {
+        vehicleId,
+        lat,
+        lng,
+        occupancy,
+        status,
+        route_id: bodyRouteId,
+        direction: bodyDirection,
+      } = req.body;
       const driverEmail = req.user?.email;
 
       if (!driverEmail) {
@@ -103,6 +155,16 @@ export default function driverRoutes(db, wss) {
           .json({ error: "vehicleId, lat, lng required" });
       }
 
+      // 🔍 Resolve route & direction from active assignment
+      const assignment = await getActiveAssignmentForVehicle(vehicleId);
+      const effectiveRouteId =
+        assignment?.route_id || (bodyRouteId ? String(bodyRouteId) : null);
+      const effectiveDirection =
+        assignment?.direction ||
+        (typeof bodyDirection === "string" && bodyDirection
+          ? bodyDirection
+          : null);
+
       const vRef = db.collection("vehicles").doc(vehicleId);
       const now = new Date();
 
@@ -110,15 +172,15 @@ export default function driverRoutes(db, wss) {
         driverEmail,
         location: { lat, lng, timestamp: Date.now() },
         status: status || "active",
-        currentRoute: route_id || null,
+        currentRoute: effectiveRouteId || null,
         updatedAt: now.toISOString(),
       };
 
       if (typeof occupancy === "number") {
         update.occupancy = occupancy;
       }
-      if (typeof direction === "string" && direction) {
-        update.direction = direction;
+      if (effectiveDirection) {
+        update.direction = effectiveDirection;
       }
 
       await vRef.set(update, { merge: true });
@@ -130,7 +192,8 @@ export default function driverRoutes(db, wss) {
         lng,
         occupancy,
         status,
-        route_id,
+        route_id: effectiveRouteId || null,
+        direction: effectiveDirection || null,
         type: "telemetry",
         createdAt: now.toISOString(),
       });
@@ -212,12 +275,13 @@ export default function driverRoutes(db, wss) {
     try {
       const {
         vehicle_id,
-        route_id,
-        direction = "to",
+        route_id: bodyRouteId,
+        direction: bodyDirection = "to",
         stop_id = null,
         lat,
         lon,
         high = true,
+        occupancy,
       } = req.body;
 
       const driverEmail = req.user?.email;
@@ -227,22 +291,32 @@ export default function driverRoutes(db, wss) {
 
       if (
         !vehicle_id ||
-        !route_id ||
         typeof lat !== "number" ||
         typeof lon !== "number"
       ) {
         return res.status(400).json({
-          error: "vehicle_id, route_id, lat, lon required",
+          error: "vehicle_id, lat, lon required",
         });
       }
+
+      // 🔍 Resolve assignment for demand as well
+      const assignment = await getActiveAssignmentForVehicle(vehicle_id);
+      const effectiveRouteId =
+        assignment?.route_id || (bodyRouteId ? String(bodyRouteId) : null);
+      const effectiveDirection =
+        assignment?.direction ||
+        (typeof bodyDirection === "string" &&
+        bodyDirection.toLowerCase() === "fro"
+          ? "fro"
+          : "to");
 
       const now = Date.now();
       const ttlMs = 8 * 60 * 1000; // 8 minutes
 
       const signal = {
         vehicle_id,
-        route_id: String(route_id),
-        direction: direction === "fro" ? "fro" : "to",
+        route_id: effectiveRouteId || null,
+        direction: effectiveDirection,
         stop_id: stop_id || null,
         lat,
         lon,
@@ -250,6 +324,7 @@ export default function driverRoutes(db, wss) {
         ts: now,
         expires_at: now + ttlMs,
         driverEmail,
+        occupancy: typeof occupancy === "number" ? occupancy : undefined,
       };
 
       // Write demand_signals
@@ -262,6 +337,8 @@ export default function driverRoutes(db, wss) {
           demand_high: !!high,
           demand_ts: now,
           updatedAt: new Date().toISOString(),
+          currentRoute: effectiveRouteId || null,
+          direction: effectiveDirection,
         },
         { merge: true }
       );
@@ -269,7 +346,13 @@ export default function driverRoutes(db, wss) {
       // Broadcast to WS clients
       broadcastToAll({
         type: "demand_update",
-        data: { vehicle_id, demand_high: !!high, ts: now },
+        data: {
+          vehicle_id,
+          demand_high: !!high,
+          ts: now,
+          route_id: effectiveRouteId || null,
+          direction: effectiveDirection,
+        },
       });
 
       res.json({ ok: true });
@@ -281,8 +364,6 @@ export default function driverRoutes(db, wss) {
 
   // ============================================================
   // ✅ ACTIVE DEMAND FEED (Public/Lightweight)
-  //    Returns active demand signals for a line+direction (within TTL)
-  //    NOTE: only one Firestore range filter (ts) → no composite index needed.
   // ============================================================
   router.get("/demand/active", async (req, res) => {
     try {
@@ -290,7 +371,6 @@ export default function driverRoutes(db, wss) {
       const now = Date.now();
       const since = now - 10 * 60 * 1000; // last 10 minutes
 
-      // Only range filter on "ts" to avoid composite-index requirement
       const snap = await db
         .collection("demand_signals")
         .where("ts", ">=", since)
@@ -318,11 +398,11 @@ export default function driverRoutes(db, wss) {
   });
 
   // ============================================================
-  // ✅ TRIP START/STOP (Protected)  — used by DriverDashboardTab
+  // ✅ TRIP START/STOP (Protected)
   // ============================================================
   router.post("/trip", authenticate, async (req, res) => {
     try {
-      const { vehicleId, action, route_id } = req.body;
+      const { vehicleId, action, route_id: bodyRouteId } = req.body;
       const driverEmail = req.user?.email;
 
       if (!driverEmail) {
@@ -334,6 +414,11 @@ export default function driverRoutes(db, wss) {
           .json({ error: "vehicleId & action required" });
       }
 
+      const assignment = await getActiveAssignmentForVehicle(vehicleId);
+      const effectiveRouteId =
+        assignment?.route_id || (bodyRouteId ? String(bodyRouteId) : null);
+      const effectiveDirection = assignment?.direction || null;
+
       const vRef = db.collection("vehicles").doc(vehicleId);
       const now = new Date();
 
@@ -341,20 +426,21 @@ export default function driverRoutes(db, wss) {
       if (action === "start") status = "running";
       else if (action === "stop") status = "idle";
 
-      await vRef.set(
-        {
-          driverEmail,
-          status,
-          currentRoute: route_id || null,
-          updatedAt: now.toISOString(),
-        },
-        { merge: true }
-      );
+      const vUpdate = {
+        driverEmail,
+        status,
+        currentRoute: effectiveRouteId || null,
+        updatedAt: now.toISOString(),
+      };
+      if (effectiveDirection) vUpdate.direction = effectiveDirection;
+
+      await vRef.set(vUpdate, { merge: true });
 
       await db.collection("driver_activity").add({
         driverEmail,
         vehicleId,
-        route_id,
+        route_id: effectiveRouteId || null,
+        direction: effectiveDirection || null,
         status,
         type: "trip_control",
         action,
@@ -365,9 +451,7 @@ export default function driverRoutes(db, wss) {
         type: "vehicle_update",
         data: {
           id: vehicleId,
-          status,
-          currentRoute: route_id || null,
-          updatedAt: now.toISOString(),
+          ...vUpdate,
         },
       });
 
@@ -439,7 +523,8 @@ export default function driverRoutes(db, wss) {
         endStop.location.longitude
       );
 
-      const direction = distToStart <= distToEnd ? "to" : "fro";
+      const direction =
+        distToStart <= distToEnd ? "to" : "fro";
       const now = new Date();
 
       await vRef.set(

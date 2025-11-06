@@ -1,0 +1,19 @@
+data_config: "configs/data.yaml"
+
+model:
+  embedding_dim: 16
+  hidden_sizes: [256, 128, 64]
+  dropout: 0.1
+
+training:
+  batch_size: 1024
+  num_epochs: 10
+  lr: 0.001
+  weight_decay: 1.0e-5
+  num_workers: 0
+  huber_delta: 60.0
+  under_weight: 2.0
+  early_stopping_patience: 3
+
+output:
+  checkpoint_path: "models/deepr_eta_best.pt"

@@ -18,11 +18,21 @@ import { apiClient } from "../api/client";
 const API_BASE_URL = "https://derick-unmentionable-overdistantly.ngrok-free.dev";
 const ASPECT_RATIO = Dimensions.get("window").width / Dimensions.get("window").height;
 
+/**
+ * TEMPORARY: For BUS-101, we know from Firestore/Assignments that
+ * it is assigned to route_id "001" in the "to" direction.
+ *
+ * Later this can be driven by assignments, but for now this ensures
+ * driver_activity.route_id matches `routes/001` instead of "R1".
+ */
+const VEHICLE_ID = "BUS-101";
+const ROUTE_ID_FOR_THIS_VEHICLE = "001";
+const ROUTE_DIRECTION_FOR_THIS_VEHICLE: "to" | "fro" = "to";
+
 export default function DriverDashboardTab() {
   const { token, user } = useAuth();
   const [location, setLocation] = useState<any>(null);
   const [loading, setLoading] = useState(true);
-  const [vehicleId] = useState<string>("BUS-101");
   const [occupancy, setOccupancy] = useState<number>(0);
   const [capacity, setCapacity] = useState<number>(4);
   const [tripActive, setTripActive] = useState<boolean>(false);
@@ -35,7 +45,7 @@ export default function DriverDashboardTab() {
   useEffect(() => {
     const fetchVehicle = async () => {
       try {
-        const { data } = await axios.get(`${API_BASE_URL}/vehicle/${vehicleId}`, {
+        const { data } = await axios.get(`${API_BASE_URL}/vehicle/${VEHICLE_ID}`, {
           headers: { Authorization: `Bearer ${token}` },
         });
         setOccupancy(data.occupancy ?? 0);
@@ -46,7 +56,7 @@ export default function DriverDashboardTab() {
       }
     };
     fetchVehicle();
-  }, [vehicleId]);
+  }, []);
 
   /* ------------------------ WS subscribe to vehicle feed ------------------------ */
   useEffect(() => {
@@ -54,7 +64,7 @@ export default function DriverDashboardTab() {
       wsCleanupRef.current = await apiClient.subscribeVehicles((msg: any) => {
         if (msg.type === "vehicle" && msg?.data?.id) {
           const v = msg.data;
-          if (v.id === vehicleId || v.vehicle_id === vehicleId) {
+          if (v.id === VEHICLE_ID || v.vehicle_id === VEHICLE_ID) {
             if (typeof v.occupancy === "number") setOccupancy(v.occupancy);
             if (typeof v.capacity === "number") setCapacity(v.capacity);
             setDemandHigh(!!v.demand_high);
@@ -62,7 +72,7 @@ export default function DriverDashboardTab() {
         }
         if (msg.type === "demand_update") {
           const d = msg.data;
-          if (d?.vehicle_id === vehicleId) setDemandHigh(!!d.demand_high);
+          if (d?.vehicle_id === VEHICLE_ID) setDemandHigh(!!d.demand_high);
         }
       });
     })();
@@ -70,7 +80,7 @@ export default function DriverDashboardTab() {
     return () => {
       if (wsCleanupRef.current) wsCleanupRef.current();
     };
-  }, [vehicleId]);
+  }, []);
 
   /* ------------------------ Location + Telemetry Loop ------------------------ */
   useEffect(() => {
@@ -95,16 +105,17 @@ export default function DriverDashboardTab() {
         async (pos) => {
           setLocation(pos);
           try {
-            // send telemetry even if trip inactive -> ensures map tracking
+            // Telemetry always tagged with the correct route & direction
             await axios.post(
               `${API_BASE_URL}/driver/telemetry`,
               {
-                vehicleId,
+                vehicleId: VEHICLE_ID,
                 lat: pos.coords.latitude,
                 lng: pos.coords.longitude,
                 occupancy,
                 status: tripActive ? "running" : "idle",
-                route_id: "R1",
+                route_id: ROUTE_ID_FOR_THIS_VEHICLE,
+                direction: ROUTE_DIRECTION_FOR_THIS_VEHICLE,
               },
               { headers: { Authorization: `Bearer ${token}` } }
             );
@@ -121,7 +132,7 @@ export default function DriverDashboardTab() {
     return () => {
       if (cleanupRef.current) cleanupRef.current();
     };
-  }, [tripActive, occupancy]);
+  }, [tripActive, occupancy, token]);
 
   /* ------------------------ Occupancy Control ------------------------ */
   const updateOccupancy = async (delta: number) => {
@@ -130,7 +141,7 @@ export default function DriverDashboardTab() {
       setOccupancy(newOcc);
       await axios.post(
         `${API_BASE_URL}/driver/occupancy`,
-        { vehicleId, delta },
+        { vehicleId: VEHICLE_ID, delta },
         { headers: { Authorization: `Bearer ${token}` } }
       );
     } catch {
@@ -144,7 +155,11 @@ export default function DriverDashboardTab() {
       const action = tripActive ? "stop" : "start";
       await axios.post(
         `${API_BASE_URL}/driver/trip`,
-        { vehicleId, action, route_id: "R1" },
+        {
+          vehicleId: VEHICLE_ID,
+          action,
+          route_id: ROUTE_ID_FOR_THIS_VEHICLE,
+        },
         { headers: { Authorization: `Bearer ${token}` } }
       );
       setTripActive(!tripActive);
@@ -162,9 +177,9 @@ export default function DriverDashboardTab() {
         return;
       }
       const body = {
-        vehicle_id: vehicleId,
-        route_id: "R1",
-        direction: "to",
+        vehicle_id: VEHICLE_ID,
+        route_id: ROUTE_ID_FOR_THIS_VEHICLE,
+        direction: ROUTE_DIRECTION_FOR_THIS_VEHICLE,
         stop_id: null,
         lat: location.coords.latitude,
         lon: location.coords.longitude,
@@ -205,7 +220,7 @@ export default function DriverDashboardTab() {
           <Marker
             coordinate={{ latitude: location.coords.latitude, longitude: location.coords.longitude }}
             title={user?.name || "Driver"}
-            description={`Vehicle ${vehicleId}`}
+            description={`Vehicle ${VEHICLE_ID}`}
           />
         )}
       </MapView>
@@ -213,7 +228,10 @@ export default function DriverDashboardTab() {
       <View style={styles.panel}>
         <Text style={styles.driverName}>{user?.name || "Driver"}</Text>
         <Text style={styles.subText}>{user?.email}</Text>
-        <Text style={styles.subText}>Vehicle: {vehicleId}</Text>
+        <Text style={styles.subText}>Vehicle: {VEHICLE_ID}</Text>
+        <Text style={styles.subText}>
+          Route: {ROUTE_ID_FOR_THIS_VEHICLE} ({ROUTE_DIRECTION_FOR_THIS_VEHICLE.toUpperCase()})
+        </Text>
 
         <View style={{ marginTop: 8, marginBottom: 12 }}>
           <DemandIndicator high={demandHigh} />

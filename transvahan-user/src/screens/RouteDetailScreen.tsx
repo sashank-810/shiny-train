@@ -1,7 +1,62 @@
-import React, { useEffect, useState } from "react";
-import { View, Text, StyleSheet, ActivityIndicator, TouchableOpacity } from "react-native";
+// transvahan-user/src/screens/RouteDetailScreen.tsx
+import React, { useEffect, useRef, useState } from "react";
+import {
+  View,
+  Text,
+  StyleSheet,
+  ActivityIndicator,
+  TouchableOpacity,
+} from "react-native";
 import MapView, { Marker, Polyline } from "react-native-maps";
 import { apiClient as client, http } from "../api/client";
+import BusMarker from "../components/BusMarker";
+
+type LatLng = { latitude: number; longitude: number };
+
+function computeBearing(a: LatLng, b: LatLng): number {
+  if (!a || !b) return 0;
+  if (a.latitude === b.latitude && a.longitude === b.longitude) return 0;
+
+  const toRad = (d: number) => (d * Math.PI) / 180;
+  const toDeg = (r: number) => (r * 180) / Math.PI;
+
+  const φ1 = toRad(a.latitude);
+  const φ2 = toRad(b.latitude);
+  const Δλ = toRad(b.longitude - a.longitude);
+
+  const y = Math.sin(Δλ) * Math.cos(φ2);
+  const x =
+    Math.cos(φ1) * Math.sin(φ2) -
+    Math.sin(φ1) * Math.cos(φ2) * Math.cos(Δλ);
+
+  const θ = Math.atan2(y, x);
+  return (toDeg(θ) + 360) % 360;
+}
+
+const normalizeVehicle = (raw: any) => {
+  if (!raw) return raw;
+
+  const key = raw.vehicle_id || raw.plateNo || raw.id;
+
+  const lat =
+    raw.lat ??
+    raw.latitude ??
+    raw.location?.lat ??
+    raw.location?.latitude;
+  const lon =
+    raw.lon ??
+    raw.lng ??
+    raw.longitude ??
+    raw.location?.lng ??
+    raw.location?.longitude;
+
+  return {
+    ...raw,
+    vehicle_id: key,
+    lat,
+    lon,
+  };
+};
 
 export default function RouteDetailScreen({ route }: any) {
   const { routeData, color } = route.params;
@@ -11,6 +66,9 @@ export default function RouteDetailScreen({ route }: any) {
   const [direction, setDirection] = useState<"to" | "fro">("to");
   const [vehicles, setVehicles] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+
+  // store last position per vehicle to compute heading
+  const prevPosRef = useRef<Record<string, LatLng>>({});
 
   // 🔹 Load stops for selected route
   useEffect(() => {
@@ -34,11 +92,15 @@ export default function RouteDetailScreen({ route }: any) {
 
         const toStops = routeStops
           .filter((s: any) => s.direction === "to")
-          .sort((a: any, b: any) => (a.sequence ?? 0) - (b.sequence ?? 0));
+          .sort(
+            (a: any, b: any) => (a.sequence ?? 0) - (b.sequence ?? 0)
+          );
 
         const froStops = routeStops
           .filter((s: any) => s.direction === "fro")
-          .sort((a: any, b: any) => (a.sequence ?? 0) - (b.sequence ?? 0));
+          .sort(
+            (a: any, b: any) => (a.sequence ?? 0) - (b.sequence ?? 0)
+          );
 
         setStopsTo(toStops);
         setStopsFro(froStops);
@@ -57,21 +119,32 @@ export default function RouteDetailScreen({ route }: any) {
       try {
         // Initial snapshot from REST
         const { data } = await http.get("/routes/drivers");
-        if (data?.vehicles) {
-          setVehicles(data.vehicles);
+        if (Array.isArray(data?.vehicles)) {
+          setVehicles(
+            data.vehicles.map((v: any) => normalizeVehicle(v))
+          );
         }
 
         // Subscribe for live updates via WebSocket
         disconnect = await client.subscribeVehicles((msg: any) => {
-          if (msg.type === "vehicle") {
-            const v = msg.data;
-            // Update list reactively
+          if (msg.type === "vehicle" && msg.data) {
+            const incoming = normalizeVehicle(msg.data);
+            const key =
+              incoming.vehicle_id ||
+              incoming.plateNo ||
+              incoming.id;
+
             setVehicles((prev: any[]) => {
-              const idx = prev.findIndex((p) => p.vehicle_id === v.vehicle_id);
-              const copy = [...prev];
-              if (idx !== -1) copy[idx] = v;
-              else copy.push(v);
-              return copy;
+              const idx = prev.findIndex(
+                (p) =>
+                  (p.vehicle_id || p.plateNo || p.id) === key
+              );
+              if (idx !== -1) {
+                const copy = [...prev];
+                copy[idx] = { ...copy[idx], ...incoming };
+                return copy;
+              }
+              return [...prev, incoming];
             });
           }
         });
@@ -122,17 +195,27 @@ export default function RouteDetailScreen({ route }: any) {
       v.direction?.toLowerCase() === direction.toLowerCase()
   );
 
+  // Only keep vehicles with a non-empty label (fixes the blank bullet)
+  const labeledVehicles = visibleVehicles.filter((v) =>
+    ((v.vehicle_id || v.plateNo || "").toString().trim().length > 0)
+  );
+
   return (
     <View style={styles.container}>
       {/* Header */}
       <View style={[styles.headerBar, { backgroundColor: color + "22" }]}>
-        <Text style={[styles.header, { color }]}>{routeData.name} Line</Text>
+        <Text style={[styles.header, { color }]}>
+          {routeData.name} Line
+        </Text>
       </View>
 
       {/* Direction Toggle */}
       <View style={styles.toggleRow}>
         <TouchableOpacity
-          style={[styles.toggleBtn, direction === "to" && { backgroundColor: color }]}
+          style={[
+            styles.toggleBtn,
+            direction === "to" && { backgroundColor: color },
+          ]}
           onPress={() => setDirection("to")}
         >
           <Text
@@ -145,7 +228,10 @@ export default function RouteDetailScreen({ route }: any) {
           </Text>
         </TouchableOpacity>
         <TouchableOpacity
-          style={[styles.toggleBtn, direction === "fro" && { backgroundColor: color }]}
+          style={[
+            styles.toggleBtn,
+            direction === "fro" && { backgroundColor: color },
+          ]}
           onPress={() => setDirection("fro")}
         >
           <Text
@@ -189,16 +275,32 @@ export default function RouteDetailScreen({ route }: any) {
           />
         ))}
 
-        {/* Vehicle Markers */}
-        {visibleVehicles.map((v, i) => (
-          <Marker
-            key={`veh_${v.vehicle_id}_${i}`}
-            coordinate={{ latitude: v.lat, longitude: v.lon }}
-            title={`Bus ${v.vehicle_id}`}
-            description={`Occupancy: ${v.occupancy}/${v.capacity}`}
-            pinColor={v.direction === "to" ? "#000" : "#444"}
-          />
-        ))}
+        {/* Vehicle Markers → Bus arrow icon with heading */}
+        {labeledVehicles.map((v, i) => {
+          if (
+            typeof v.lat !== "number" ||
+            typeof v.lon !== "number"
+          )
+            return null;
+
+          const label =
+            v.vehicle_id || v.plateNo || v.id || `bus_${i}`;
+          const current: LatLng = {
+            latitude: v.lat,
+            longitude: v.lon,
+          };
+          const prev = prevPosRef.current[label];
+          const heading = prev ? computeBearing(prev, current) : 0;
+          prevPosRef.current[label] = current;
+
+          return (
+            <BusMarker
+              key={`veh_${label}_${i}`}
+              coordinate={current}
+              heading={heading}
+            />
+          );
+        })}
       </MapView>
 
       {/* Info card */}
@@ -207,14 +309,21 @@ export default function RouteDetailScreen({ route }: any) {
           🚌 <Text style={{ fontWeight: "700" }}>Direction:</Text>{" "}
           {start.stop_name} → {end.stop_name}
         </Text>
-        {visibleVehicles.length > 0 ? (
-          visibleVehicles.map((v, idx) => (
-            <Text key={idx} style={styles.info}>
-              • {v.vehicle_id}: {v.status} — {v.occupancy}/{v.capacity} occupied
-            </Text>
-          ))
+        {labeledVehicles.length > 0 ? (
+          labeledVehicles.map((v, idx) => {
+            const label =
+              v.vehicle_id || v.plateNo || v.id || "Bus";
+            return (
+              <Text key={idx} style={styles.info}>
+                • {label}: {v.status} — {v.occupancy}/{v.capacity}{" "}
+                occupied
+              </Text>
+            );
+          })
         ) : (
-          <Text style={styles.info}>No active buses in this direction.</Text>
+          <Text style={styles.info}>
+            No active buses in this direction.
+          </Text>
         )}
       </View>
     </View>

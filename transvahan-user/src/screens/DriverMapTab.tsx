@@ -17,6 +17,13 @@ import DemandIndicator from "../components/DemandIndicator";
 
 const ASPECT_RATIO = Dimensions.get("window").width / Dimensions.get("window").height;
 
+/**
+ * Same mapping as DashboardTab.
+ */
+const VEHICLE_ID = "BUS-101";
+const ROUTE_ID_FOR_THIS_VEHICLE = "001";
+const ROUTE_DIRECTION_FOR_THIS_VEHICLE: "to" | "fro" = "to";
+
 export default function DriverMapTab() {
   const { token, user } = useAuth();
   const [location, setLocation] = useState<any>(null);
@@ -26,9 +33,6 @@ export default function DriverMapTab() {
   const [capacity] = useState(4);
   const cleanupRef = useRef<(() => void) | null>(null);
 
-  const [vehicleId] = useState<string>("BUS-101");
-
-  // ✅ Demand state (from WS + optimistic)
   const [demandHigh, setDemandHigh] = useState<boolean>(false);
 
   // 📍 LOCATION + TELEMETRY LOOP
@@ -52,11 +56,13 @@ export default function DriverMapTab() {
           if (!tripActive) return;
           try {
             await apiClient.sendTelemetry!({
-              vehicleId,
+              vehicleId: VEHICLE_ID,
               lat: pos.coords.latitude,
               lng: pos.coords.longitude,
               occupancy,
               status: "active",
+              route_id: ROUTE_ID_FOR_THIS_VEHICLE,
+              direction: ROUTE_DIRECTION_FOR_THIS_VEHICLE,
             });
           } catch (err) {
             console.warn("❌ Telemetry failed:", (err as any).message);
@@ -80,23 +86,27 @@ export default function DriverMapTab() {
       }
       if (msg.type === "vehicle" && msg?.data?.id) {
         const v = msg.data;
-        if (v.id === vehicleId || v.vehicle_id === vehicleId) {
+        if (v.id === VEHICLE_ID || v.vehicle_id === VEHICLE_ID) {
           if (typeof v.occupancy === "number") setOccupancy(v.occupancy);
           setDemandHigh(!!v.demand_high);
         }
       }
       if (msg.type === "demand_update") {
         const d = msg.data;
-        if (d?.vehicle_id === vehicleId) setDemandHigh(!!d.demand_high);
+        if (d?.vehicle_id === VEHICLE_ID) setDemandHigh(!!d.demand_high);
       }
     }, "driver");
     return cleanup;
-  }, [vehicleId]);
+  }, []);
 
   // 🧭 Trip controls
   const startTrip = async () => {
     try {
-      await apiClient.controlTrip!({ vehicleId, action: "start" });
+      await apiClient.controlTrip!({
+        vehicleId: VEHICLE_ID,
+        action: "start",
+        route_id: ROUTE_ID_FOR_THIS_VEHICLE,
+      });
       setTripActive(true);
       Alert.alert("Trip Started", "You are now live!");
     } catch (err) {
@@ -105,7 +115,11 @@ export default function DriverMapTab() {
   };
   const stopTrip = async () => {
     try {
-      await apiClient.controlTrip!({ vehicleId, action: "stop" });
+      await apiClient.controlTrip!({
+        vehicleId: VEHICLE_ID,
+        action: "stop",
+        route_id: ROUTE_ID_FOR_THIS_VEHICLE,
+      });
       setTripActive(false);
       Alert.alert("Trip Stopped", "Trip has been ended.");
     } catch (err) {
@@ -117,7 +131,7 @@ export default function DriverMapTab() {
     try {
       const next = Math.max(0, Math.min(capacity, occupancy + delta));
       setOccupancy(next);
-      await apiClient.updateOccupancy!({ vehicleId, delta });
+      await apiClient.updateOccupancy!({ vehicleId: VEHICLE_ID, delta });
     } catch {
       Alert.alert("Error", "Failed to update occupancy");
     }
@@ -128,9 +142,9 @@ export default function DriverMapTab() {
     try {
       const pos = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High });
       const body = {
-        vehicle_id: vehicleId,
-        route_id: "R1",
-        direction: "to",
+        vehicle_id: VEHICLE_ID,
+        route_id: ROUTE_ID_FOR_THIS_VEHICLE,
+        direction: ROUTE_DIRECTION_FOR_THIS_VEHICLE,
         stop_id: null,
         lat: pos.coords.latitude,
         lon: pos.coords.longitude,
@@ -181,8 +195,11 @@ export default function DriverMapTab() {
       </View>
 
       <View style={styles.panel}>
-        <Text style={styles.title}>Vehicle: {vehicleId}</Text>
+        <Text style={styles.title}>Vehicle: {VEHICLE_ID}</Text>
         <Text style={styles.status}>Status: {tripActive ? "🟢 Running" : "⚫ Idle"}</Text>
+        <Text style={styles.status}>
+          Route: {ROUTE_ID_FOR_THIS_VEHICLE} ({ROUTE_DIRECTION_FOR_THIS_VEHICLE.toUpperCase()})
+        </Text>
         <View style={{ marginTop: 8, marginBottom: 12 }}>
           <DemandIndicator high={demandHigh} />
         </View>

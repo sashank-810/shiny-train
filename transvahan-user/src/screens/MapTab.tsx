@@ -1,18 +1,60 @@
+// transvahan-user/src/screens/MapTab.tsx
 import React, { useEffect, useRef, useState } from "react";
-import { View, Text, StyleSheet, Dimensions, ActivityIndicator, Alert } from "react-native";
-import MapView, { Marker, Callout, UrlTile } from "react-native-maps";
+import {
+  View,
+  Text,
+  StyleSheet,
+  Dimensions,
+  ActivityIndicator,
+  Alert,
+} from "react-native";
+import MapView, { Callout, UrlTile } from "react-native-maps";
 import * as Location from "expo-location";
 import type { LocationObject } from "expo-location";
 import { wsConnect } from "../api/ws";
-import MapShuttleMarker from "../components/MapShuttleMarker";
+import BusMarker from "../components/BusMarker";
+// (MapShuttleMarker kept available if you use it elsewhere)
 
-const ASPECT_RATIO = Dimensions.get("window").width / Dimensions.get("window").height;
+const ASPECT_RATIO =
+  Dimensions.get("window").width / Dimensions.get("window").height;
+
+type LatLng = { latitude: number; longitude: number };
+
+function computeBearing(a: LatLng, b: LatLng): number {
+  // If no movement, keep heading 0
+  if (
+    !a ||
+    !b ||
+    (a.latitude === b.latitude && a.longitude === b.longitude)
+  ) {
+    return 0;
+  }
+
+  const toRad = (d: number) => (d * Math.PI) / 180;
+  const toDeg = (r: number) => (r * 180) / Math.PI;
+
+  const φ1 = toRad(a.latitude);
+  const φ2 = toRad(b.latitude);
+  const Δλ = toRad(b.longitude - a.longitude);
+
+  const y = Math.sin(Δλ) * Math.cos(φ2);
+  const x =
+    Math.cos(φ1) * Math.sin(φ2) -
+    Math.sin(φ1) * Math.cos(φ2) * Math.cos(Δλ);
+
+  const θ = Math.atan2(y, x);
+  const brng = (toDeg(θ) + 360) % 360;
+  return brng;
+}
 
 export default function MapTab() {
   const [vehicles, setVehicles] = useState<any[]>([]);
   const [location, setLocation] = useState<LocationObject | null>(null);
   const [loading, setLoading] = useState(true);
   const cleanupRef = useRef<(() => void) | null>(null);
+
+  // store last-known position per vehicle for heading calculation
+  const prevPositionsRef = useRef<Record<string, LatLng>>({});
 
   const defaultRegion = {
     latitude: 13.0213,
@@ -24,9 +66,13 @@ export default function MapTab() {
   // 🧭 Request user location
   useEffect(() => {
     (async () => {
-      const { status } = await Location.requestForegroundPermissionsAsync();
+      const { status } =
+        await Location.requestForegroundPermissionsAsync();
       if (status !== "granted") {
-        Alert.alert("Permission denied", "Location access is needed to view nearby shuttles.");
+        Alert.alert(
+          "Permission denied",
+          "Location access is needed to view nearby shuttles."
+        );
         setLoading(false);
         return;
       }
@@ -45,6 +91,7 @@ export default function MapTab() {
       // Handle live vehicle updates
       if (msg.type === "vehicle" || msg.type === "vehicle_update") {
         const v = msg.data || msg;
+
         setVehicles((prev) => {
           const idx = prev.findIndex((x) => x.id === v.id);
           if (idx >= 0) {
@@ -57,13 +104,14 @@ export default function MapTab() {
       }
 
       // Handle broadcast alerts for users
-      if (msg.type === "alert") {
-        console.log("📢 User received alert:", msg.message);
-        Alert.alert("⚠️ System Alert", msg.message);
+      if (msg.type === "alert" || msg.type === "alert_created") {
+        console.log("📢 User received alert:", msg.data?.message || msg.message);
+        Alert.alert("⚠️ System Alert", msg.data?.message || msg.message);
       }
     }, "user");
 
-    cleanupRef.current = typeof cleanup === "function" ? cleanup : null;
+    cleanupRef.current =
+      typeof cleanup === "function" ? cleanup : null;
 
     return () => {
       if (cleanupRef.current) cleanupRef.current();
@@ -100,8 +148,7 @@ export default function MapTab() {
     <View style={styles.container}>
       <MapView
         style={styles.map}
-        // 👇 IMPORTANT: remove Apple/Google basemap; we draw OSM tiles ourselves
-        mapType="none"
+        mapType="none" // OSM tiles below
         showsUserLocation
         followsUserLocation
         initialRegion={currentRegion}
@@ -119,22 +166,32 @@ export default function MapTab() {
           const lat = v.lat ?? v.location?.lat;
           const lng = v.lng ?? v.location?.lng;
 
-          if (typeof lat !== "number" || typeof lng !== "number") return null;
+          if (typeof lat !== "number" || typeof lng !== "number")
+            return null;
 
           const color = getStatusColor(v.status);
           const vacant =
-            typeof v.occupancy === "number" && typeof v.capacity === "number"
+            typeof v.occupancy === "number" &&
+            typeof v.capacity === "number"
               ? v.capacity - v.occupancy
               : "?";
 
+          const currentPos: LatLng = {
+            latitude: lat,
+            longitude: lng,
+          };
+          const prevPos = prevPositionsRef.current[key];
+          const heading = prevPos
+            ? computeBearing(prevPos, currentPos)
+            : 0;
+          prevPositionsRef.current[key] = currentPos;
+
           return (
-            <Marker
+            <BusMarker
               key={key}
-              coordinate={{ latitude: lat, longitude: lng }}
-              title={v.vehicle_id || `Vehicle ${idx + 1}`}
-              description={`Vacant: ${vacant}/${v.capacity ?? "?"}`}
+              coordinate={currentPos}
+              heading={heading}
             >
-              <MapShuttleMarker vehicle={v} />
               <Callout tooltip>
                 <View
                   style={[
@@ -152,14 +209,16 @@ export default function MapTab() {
                   <Text>Status: {v.status ?? "Unknown"}</Text>
                 </View>
               </Callout>
-            </Marker>
+            </BusMarker>
           );
         })}
       </MapView>
 
       {/* OSM attribution (required) */}
       <View style={styles.attribution}>
-        <Text style={styles.attrText}>© OpenStreetMap contributors</Text>
+        <Text style={styles.attrText}>
+          © OpenStreetMap contributors
+        </Text>
       </View>
 
       {vehicles.length === 0 && (

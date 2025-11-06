@@ -1,6 +1,7 @@
+// src/api/client.ts
 /**
  * src/api/client.ts
- * FINAL MERGED VERSION ✅ (adds sendDemand)
+ * FINAL MERGED VERSION ✅ (adds sendDemand + getDriverAssignment)
  */
 import axios from "axios";
 import AsyncStorage from "@react-native-async-storage/async-storage";
@@ -27,7 +28,9 @@ const http = axios.create({
 });
 
 let cachedToken: string | null = null;
-export const setToken = (t: string | null) => { cachedToken = t; };
+export const setToken = (t: string | null) => {
+  cachedToken = t;
+};
 
 async function resolveToken(): Promise<string | null> {
   if (cachedToken) return cachedToken;
@@ -35,13 +38,21 @@ async function resolveToken(): Promise<string | null> {
     const keys = ["auth_token", "token", "accessToken", "jwt"];
     for (const k of keys) {
       const v = await AsyncStorage.getItem(k);
-      if (v) { cachedToken = v; return v; }
+      if (v) {
+        cachedToken = v;
+        return v;
+      }
     }
     const userJson = await AsyncStorage.getItem("auth_user");
     if (userJson) {
       const user = JSON.parse(userJson);
       const t =
-        user?.token || user?.authToken || user?.accessToken || user?.jwt || user?.idToken || null;
+        user?.token ||
+        user?.authToken ||
+        user?.accessToken ||
+        user?.jwt ||
+        user?.idToken ||
+        null;
       if (t) cachedToken = t;
       return t;
     }
@@ -68,9 +79,16 @@ export const apiClient: API & {
   getAlerts?: () => Promise<any[]>;
   subscribeAlerts?: (cb: (alert: any) => void) => void;
   sendDemand?: (body: {
-    vehicle_id: string; route_id: string; direction?: "to" | "fro";
-    stop_id?: string | null; lat: number; lon: number; high?: boolean; occupancy?: number;
+    vehicle_id: string;
+    route_id: string;
+    direction?: "to" | "fro";
+    stop_id?: string | null;
+    lat: number;
+    lon: number;
+    high?: boolean;
+    occupancy?: number;
   }) => Promise<any>;
+  getDriverAssignment?: () => Promise<any>;
 } = {
   async login(body: LoginRequest) {
     const { data } = await http.post<LoginResponse>(endpoints.login, body);
@@ -139,6 +157,12 @@ export const apiClient: API & {
   async sendDemand(body) {
     const { data } = await http.post("/driver/demand", body);
     return data;
+  },
+
+  // ✅ DRIVER → fetch active assignment (route_id, vehicle_id, direction)
+  async getDriverAssignment() {
+    const { data } = await http.get("/driver/assignment");
+    return data; // { assignment: {...} }
   },
 };
 
