@@ -1,54 +1,62 @@
+// transvahan-user/src/screens/ShuttleListScreen.tsx
 import React, { useEffect, useState } from "react";
 import { View, Text, FlatList, TouchableOpacity } from "react-native";
-import Constants from "expo-constants";
 import { useNavigation } from "@react-navigation/native";
-import { useAlerts } from "../hooks/useAlerts";
+import Constants from "expo-constants";
+import { apiClient } from "../api/client";
+import { Vehicle } from "../types";
 
-// Fallback to explicit IP if not provided in app config
 const API =
-  Constants.expoConfig?.extra?.API_BASE_URL || "https://derick-unmentionable-overdistantly.ngrok-free.dev"; // 👈 now pointing to your ngrok backend
+  (Constants as any).expoConfig?.extra?.API_BASE_URL ||
+  "https://derick-unmentionable-overdistantly.ngrok-free.dev";
 
 export default function ShuttleListScreen() {
-  const [vehicles, setVehicles] = useState<any[]>([]);
+  const [vehicles, setVehicles] = useState<Vehicle[]>([]);
   const navigation = useNavigation<any>();
 
-  // listen for backend alerts
-  useAlerts();
-
+  // Initial fetch + WS subscription for live updates
   useEffect(() => {
-    if (!API) return;
+    let disconnect: any;
 
-    // IMPORTANT: convert http → ws and connect to /ws
-    const wsUrl = API.replace(/^http/, "ws") + "/ws";
-    console.log("🔌 Connecting to WebSocket:", wsUrl);
-
-    const ws = new WebSocket(wsUrl);
-
-    ws.onopen = () => console.log("✅ WebSocket connected");
-    ws.onclose = () => console.log("❌ WebSocket closed");
-
-    ws.onmessage = (msg) => {
+    (async () => {
       try {
-        const data = JSON.parse(msg.data);
-
-        const vacant = data.capacity - (data.occupancy || 0);
-        const shaped = { ...data, vacant };
-
-        setVehicles((prev) => {
-          const idx = prev.findIndex((v) => v.id === shaped.id);
-          if (idx >= 0) {
-            const updated = [...prev];
-            updated[idx] = shaped;
-            return updated;
-          }
-          return [...prev, shaped];
-        });
+        const data = await apiClient.getVehicles();
+        setVehicles(data as any);
       } catch (err) {
-        console.warn("⚠️ WS parse error", err);
+        console.warn("⚠️ Could not load vehicles:", err);
       }
-    };
 
-    return () => ws.close();
+      disconnect = await apiClient.subscribeVehicles((msg: any) => {
+        if (msg.type === "vehicle" && msg.data) {
+          const v = msg.data;
+          const id = v.id || v.vehicle_id;
+          setVehicles((prev) => {
+            const idx = prev.findIndex(
+              (x: any) =>
+                (x as any).id === id ||
+                (x as any).vehicle_id === id
+            );
+            const shaped = {
+              ...(idx >= 0 ? (prev[idx] as any) : {}),
+              ...v,
+              vacant:
+                (v.capacity ?? 0) -
+                (v.occupancy ?? 0),
+            };
+            if (idx >= 0) {
+              const copy = [...prev] as any[];
+              copy[idx] = shaped;
+              return copy as Vehicle[];
+            }
+            return [...(prev as any), shaped] as Vehicle[];
+          });
+        }
+      });
+    })();
+
+    return () => {
+      if (disconnect) disconnect();
+    };
   }, []);
 
   return (
@@ -57,10 +65,10 @@ export default function ShuttleListScreen() {
         Available Shuttles
       </Text>
       <FlatList
-        data={vehicles}
-        keyExtractor={(item) => item.id}
+        data={vehicles as any}
+        keyExtractor={(item: any) => item.id || item.vehicle_id}
         ListEmptyComponent={<Text>No shuttles available</Text>}
-        renderItem={({ item }) => (
+        renderItem={({ item }: any) => (
           <View
             style={{
               padding: 16,
@@ -77,7 +85,9 @@ export default function ShuttleListScreen() {
             <Text>Route: {item.route_id}</Text>
             <Text>Status: {item.status}</Text>
             <Text>
-              Vacant Seats: {item.vacant}/{item.capacity}
+              Vacant Seats:{" "}
+              {(item.capacity ?? 0) - (item.occupancy ?? 0)}/
+              {item.capacity ?? 4}
             </Text>
 
             <View style={{ flexDirection: "row", marginTop: 10 }}>
@@ -101,7 +111,9 @@ export default function ShuttleListScreen() {
                   borderRadius: 6,
                 }}
                 onPress={() =>
-                  navigation.navigate("Feedback", { vehicle_id: item.vehicle_id })
+                  navigation.navigate("Feedback", {
+                    vehicle_id: item.vehicle_id,
+                  })
                 }
               >
                 <Text style={{ color: "white" }}>Give Feedback</Text>

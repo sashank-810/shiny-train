@@ -1,4 +1,4 @@
-// transvahan-user/src/screens/RouteDetailScreen.tsx
+//transvahan-user/src/screens/RouteDetailScreen.tsx
 import React, { useEffect, useRef, useState } from "react";
 import {
   View,
@@ -142,7 +142,8 @@ export default function RouteDetailScreen({ route }: any) {
         `/routes/${routeId}/reservations/my`,
         { params: { direction: dir } }
       );
-      setMyReservation(data?.reservation || null);
+      // 🔧 FIX: backend returns the reservation directly, not { reservation: ... }
+      setMyReservation(data || null);
     } catch (err) {
       console.warn("Error loading my reservation:", err);
       setMyReservation(null);
@@ -261,7 +262,7 @@ export default function RouteDetailScreen({ route }: any) {
     };
   }, [routeData.id]);
 
-  // 🔹 Load all current drivers (once) + subscribe for live updates
+  // 🔹 Load all current drivers (once) + subscribe for live vehicle updates
   useEffect(() => {
     let disconnect: any;
     (async () => {
@@ -299,6 +300,48 @@ export default function RouteDetailScreen({ route }: any) {
       if (disconnect) disconnect();
     };
   }, []);
+
+  // 🔹 Subscribe to live reservation + heat updates for this route+direction
+  useEffect(() => {
+    let disconnect: any;
+
+    (async () => {
+      if (!client.subscribeReservations) return;
+      try {
+        disconnect = await client.subscribeReservations((msg: any) => {
+          if (msg.type === "reservation_update" && msg.data) {
+            const d = msg.data;
+            const sameRoute =
+              String(d.route_id).trim().toLowerCase() ===
+              String(routeData.id).trim().toLowerCase();
+            const sameDir =
+              (d.direction || "to").toString().toLowerCase() ===
+              direction.toLowerCase();
+
+            if (sameRoute && sameDir) {
+              const bySeq: Record<number, number> = {};
+              (d.stops || []).forEach((s: any) => {
+                if (typeof s.sequence === "number") {
+                  bySeq[s.sequence] = Number(s.waiting_count ?? 0);
+                }
+              });
+              setReservationSummary(bySeq);
+
+              // Also refresh my own reservation state (e.g. when marked boarded)
+              refreshMyReservation(routeData.id, direction);
+            }
+          }
+          // heat_update messages are available here if you want
+        });
+      } catch (err) {
+        console.warn("Error subscribing to reservation updates:", err);
+      }
+    })();
+
+    return () => {
+      if (disconnect) disconnect();
+    };
+  }, [routeData.id, direction]);
 
   // 🔹 Whenever direction changes → refresh reservation summary + my reservation
   useEffect(() => {
@@ -549,7 +592,6 @@ export default function RouteDetailScreen({ route }: any) {
   };
 
   // ✅ Robustly pick an active road-following shape for the current direction.
-  // If the direct one is missing, fall back to the other direction reversed.
   const pickActiveShape = () => {
     if (direction === "to") {
       if (shapeTo && shapeTo.length > 1) return shapeTo;

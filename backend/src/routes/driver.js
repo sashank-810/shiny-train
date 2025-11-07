@@ -1,585 +1,366 @@
 // backend/src/routes/driver.js
 import { Router } from "express";
-import jwt from "jsonwebtoken";
-import bcrypt from "bcrypt";
+import admin from "firebase-admin";
 import { authenticate } from "../middleware/auth.js";
+
+const BOARDING_RADIUS_METERS = 10;          // ✅ 10m radius
+const DEMAND_TTL_MS = 8 * 60 * 1000;
 
 export default function driverRoutes(db, wss) {
   const router = Router();
 
-  // ---------- Helper for safe WS broadcast ----------
-  const broadcastToAll = (payloadObj) => {
-    if (!wss) return;
-    const payload = JSON.stringify(payloadObj);
-    wss.clients.forEach((client) => {
-      try {
-        if (client.readyState === 1) client.send(payload);
-      } catch (err) {
-        // ignore
-      }
+  // ---------------- helpers ----------------
+
+  const getWss = () => wss || globalThis.__transvahan_wss__ || null;
+
+  const haversine = (lat1, lon1, lat2, lon2) => {
+    const toRad = (d) => (d * Math.PI) / 180;
+    const R = 6371000;
+    const φ1 = toRad(lat1);
+    const φ2 = toRad(lat2);
+    const dφ = toRad(lat2 - lat1);
+    const dλ = toRad(lon2 - lon1);
+    const a =
+      Math.sin(dφ / 2) ** 2 +
+      Math.cos(φ1) * Math.cos(φ2) * Math.sin(dλ / 2) ** 2;
+    return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  };
+
+  const broadcastWS = (type, data, audience = "all") => {
+    const server = getWss();
+    if (!server?.clients) return;
+    const payload = JSON.stringify({ type, data, audience });
+    server.clients.forEach((c) => {
+      if (c.readyState === c.OPEN) c.send(payload);
     });
   };
 
-  // ---------- Helper: get active assignment for a vehicle ----------
-  // Uses only vehicle_id equality → avoids composite index requirements.
-  const getActiveAssignmentForVehicle = async (vehicleId) => {
-    if (!vehicleId) return null;
-    try {
-      const snap = await db
-        .collection("assignments")
-        .where("vehicle_id", "==", String(vehicleId))
-        .get();
-
-      if (snap.empty) return null;
-
-      // Prefer a doc where active !== false; fallback to first doc.
-      const docs = snap.docs;
-      const preferred =
-        docs.find((d) => d.data().active !== false) || docs[0];
-
-      return { id: preferred.id, ...preferred.data() };
-    } catch (err) {
-      console.error("❌ getActiveAssignmentForVehicle error:", err);
-      return null;
-    }
+  const shapeVehicle = (id, v) => {
+    const now = Date.now();
+    const active =
+      !!v.demand_high &&
+      v.demand_ts &&
+      now - Number(v.demand_ts) < DEMAND_TTL_MS;
+    return {
+      id,
+      vehicle_id: v.plateNo ?? v.vehicle_id ?? id,
+      route_id: v.currentRoute ?? v.route_id ?? "unknown",
+      direction: v.direction ?? "to",
+      lat: v.location?.lat ?? v.location?.latitude ?? 0,
+      lng: v.location?.lng ?? v.location?.longitude ?? 0,
+      occupancy: v.occupancy ?? 0,
+      capacity: v.capacity ?? 4,
+      vacant: (v.capacity ?? 4) - (v.occupancy ?? 0),
+      status: v.status ?? "idle",
+      updated_at: new Date().toISOString(),
+      demand_high: active,
+    };
   };
 
-  // ============================================================
-  // ✅ DRIVER LOGIN (Public)
-  // ============================================================
-  router.post("/login", async (req, res) => {
-    try {
-      const { email, password } = req.body;
+  // ---------------- reservation summary + reconciliation ----------------
 
-      console.log("🟡 Driver login attempt:", email);
+  async function computeSummary(routeId, direction) {
+    const snap = await db
+      .collection("reservations")
+      .where("route_id", "==", routeId)
+      .where("direction", "==", direction)
+      .where("status", "==", "waiting")
+      .get();
+    const bySeq = {};
+    snap.forEach((d) => {
+      const r = d.data();
+      const seq = Number(r.source_sequence ?? r.source_seq);
+      if (Number.isFinite(seq)) bySeq[seq] = (bySeq[seq] || 0) + 1;
+    });
+    return Object.entries(bySeq).map(([s, c]) => ({
+      sequence: Number(s),
+      waiting_count: Number(c),
+    }));
+  }
 
-      const snap = await db
-        .collection("drivers")
-        .where("email", "==", email)
-        .limit(1)
-        .get();
+  async function reconcileReservations(vehicleId, delta) {
+    // we only reconcile when driver explicitly increases occupancy
+    if (delta <= 0) return;
 
-      if (snap.empty) {
-        return res.status(401).json({ error: "Driver not found" });
-      }
+    const vSnap = await db.collection("vehicles").doc(vehicleId).get();
+    if (!vSnap.exists) return;
+    const v = vSnap.data();
 
-      const d = snap.docs[0];
-      const driver = d.data();
+    const routeId = v.currentRoute || v.route_id;
+    const direction = (v.direction || "to").toLowerCase();
+    if (!routeId || !["to", "fro"].includes(direction)) return;
 
-      const match = await bcrypt.compare(password, driver.password);
-      console.log("🔍 Password match result:", match);
+    const curLat = v.location?.lat ?? v.location?.latitude;
+    const curLon = v.location?.lng ?? v.location?.longitude;
+    if (typeof curLat !== "number" || typeof curLon !== "number") return;
 
-      if (!match) {
-        return res.status(401).json({ error: "Invalid credentials" });
-      }
-
-      const token = jwt.sign(
-        { id: d.id, email: driver.email, role: "driver" },
-        process.env.JWT_SECRET || "secret",
-        { expiresIn: "7d" }
+    const routeDoc = await db.collection("routes").doc(routeId).get();
+    if (!routeDoc.exists) return;
+    const dirStops = routeDoc.data()?.directions?.[direction] || [];
+    const stops = dirStops
+      .map((s, i) => ({
+        sequence: Number(s.sequence ?? i),
+        stop_id: s.stop_id ?? s.id ?? `${routeId}_${i}`,
+        stop_name: s.stop_name ?? s.name ?? `Stop ${i + 1}`,
+        lat: s.location?.latitude ?? s.lat,
+        lon: s.location?.longitude ?? s.lon,
+      }))
+      .filter(
+        (s) =>
+          typeof s.lat === "number" &&
+          typeof s.lon === "number" &&
+          !isNaN(s.lat) &&
+          !isNaN(s.lon)
       );
 
-      await d.ref.update({ lastLoginAt: new Date().toISOString() });
+    if (!stops.length) return;
 
-      const vehicleSnap = await db
-        .collection("vehicles")
-        .where("assignedTo", "==", driver.email)
-        .get();
-
-      const assignedVehicles = vehicleSnap.docs.map((doc) => ({
-        id: doc.id,
-        ...doc.data(),
-      }));
-
-      console.log("✅ Driver logged in successfully");
-
-      res.json({
-        token,
-        driver: {
-          id: d.id,
-          name: driver.name,
-          email: driver.email,
-          role: "driver",
-        },
-        assignedVehicles,
-      });
-    } catch (err) {
-      console.error("Driver login error:", err);
-      res.status(500).json({ error: "Internal server error" });
-    }
-  });
-
-  // ============================================================
-  // ✅ DRIVER: fetch active assignment (route, direction, vehicle)
-  //    GET /driver/assignment/active?vehicleId=BUS-101
-  // ============================================================
-  router.get("/assignment/active", authenticate, async (req, res) => {
-    try {
-      const { vehicleId } = req.query;
-
-      if (!vehicleId) {
-        // No vehicleId → just say "no active assignment"
-        return res.json(null);
+    // find nearest stop
+    let nearest = stops[0],
+      minD = Infinity;
+    for (const s of stops) {
+      const d = haversine(curLat, curLon, s.lat, s.lon);
+      if (d < minD) {
+        minD = d;
+        nearest = s;
       }
-
-      const assignment = await getActiveAssignmentForVehicle(vehicleId);
-      return res.json(assignment || null);
-    } catch (err) {
-      console.error("❌ Active assignment fetch error:", err);
-      res.status(500).json({ error: "Failed to fetch assignment" });
     }
-  });
+    if (minD > BOARDING_RADIUS_METERS) return; // not close enough to board
 
-  // ============================================================
-  // ✅ TELEMETRY UPDATE (Protected)
-  // ============================================================
+    // mark "waiting" → "boarded" for that stop, up to `delta`
+    const now = new Date().toISOString();
+    let consumed = 0;
+    for (let i = 0; i < delta; i++) {
+      const rSnap = await db
+        .collection("reservations")
+        .where("route_id", "==", routeId)
+        .where("direction", "==", direction)
+        .where("status", "==", "waiting")
+        .where("source_sequence", "==", nearest.sequence)
+        .orderBy("created_at")
+        .limit(1)
+        .get();
+      if (rSnap.empty) break;
+      await rSnap.docs[0].ref.set(
+        {
+          status: "boarded",
+          boarded_at: now,
+          boarded_vehicle_id: vehicleId,
+          updated_at: now,
+        },
+        { merge: true }
+      );
+      consumed++;
+    }
+
+    if (!consumed) return;
+
+    // recompute stop summary and broadcast
+    const stopsSummary = await computeSummary(routeId, direction);
+    broadcastWS("reservation_update", {
+      route_id: routeId,
+      direction,
+      stops: stopsSummary,
+    });
+
+    // heat signal: onboard + waiting at that stop >= 4
+    const onboard = Number(v.occupancy ?? 0);
+    const waitingAtStop =
+      stopsSummary.find((s) => s.sequence === nearest.sequence)
+        ?.waiting_count ?? 0;
+
+    if (onboard + waitingAtStop >= 4) {
+      broadcastWS(
+        "heat_update",
+        {
+          route_id: routeId,
+          direction,
+          stop_sequence: nearest.sequence,
+          stop_id: nearest.stop_id,
+          stop_name: nearest.stop_name,
+          lat: nearest.lat,
+          lon: nearest.lon,
+          onboard,
+          waiting: waitingAtStop,
+          total: onboard + waitingAtStop,
+          ts: now,
+        },
+        "admins"
+      );
+    }
+  }
+
+  // ---------------- telemetry (FAST, location-only) ----------------
   router.post("/telemetry", authenticate, async (req, res) => {
     try {
-      const {
-        vehicleId,
-        lat,
-        lng,
-        occupancy,
-        status,
-        route_id: bodyRouteId,
-        direction: bodyDirection,
-      } = req.body;
-      const driverEmail = req.user?.email;
+      const { vehicleId, lat, lng, status, route_id, direction } = req.body;
+      if (!vehicleId) return res.status(400).json({ error: "vehicleId required" });
 
-      if (!driverEmail) {
-        return res.status(401).json({ error: "Invalid driver token" });
-      }
-      if (!vehicleId || typeof lat !== "number" || typeof lng !== "number") {
-        return res
-          .status(400)
-          .json({ error: "vehicleId, lat, lng required" });
-      }
+      const doc = db.collection("vehicles").doc(String(vehicleId));
 
-      // 🔍 Resolve route & direction from active assignment
-      const assignment = await getActiveAssignmentForVehicle(vehicleId);
-      const effectiveRouteId =
-        assignment?.route_id || (bodyRouteId ? String(bodyRouteId) : null);
-      const effectiveDirection =
-        assignment?.direction ||
-        (typeof bodyDirection === "string" && bodyDirection
-          ? bodyDirection
-          : null);
-
-      const vRef = db.collection("vehicles").doc(vehicleId);
-      const now = new Date();
-
-      const update = {
-        driverEmail,
-        location: { lat, lng, timestamp: Date.now() },
-        status: status || "active",
-        currentRoute: effectiveRouteId || null,
-        updatedAt: now.toISOString(),
+      const payload = {
+        location: {
+          lat,
+          lng,
+          timestamp: Date.now(),
+        },
+        updatedAt: new Date().toISOString(),
       };
 
-      if (typeof occupancy === "number") {
-        update.occupancy = occupancy;
-      }
-      if (effectiveDirection) {
-        update.direction = effectiveDirection;
-      }
+      // 🚫 DO NOT TOUCH occupancy HERE – only /driver/occupancy can change it
+      if (status) payload.status = status; // "active" / "idle"
+      if (route_id) payload.currentRoute = route_id;
+      if (direction) payload.direction = direction.toLowerCase();
 
-      await vRef.set(update, { merge: true });
+      await doc.set(payload, { merge: true });
 
-      await db.collection("driver_activity").add({
-        driverEmail,
-        vehicleId,
-        lat,
-        lng,
-        occupancy,
-        status,
-        route_id: effectiveRouteId || null,
-        direction: effectiveDirection || null,
-        type: "telemetry",
-        createdAt: now.toISOString(),
-      });
+      const snap = await doc.get();
+      const shaped = shapeVehicle(snap.id, snap.data());
 
-      broadcastToAll({
-        type: "vehicle_update",
-        data: { id: vehicleId, ...update },
-      });
+      // 🔴 Broadcast immediately over WS (Uber-style)
+      broadcastWS("vehicle", shaped);
 
       res.json({ ok: true });
-    } catch (err) {
-      console.error("Telemetry error:", err);
-      res.status(500).json({ error: "Internal server error" });
+    } catch (e) {
+      console.error("telemetry err", e);
+      res.status(500).json({ error: "telemetry failed" });
     }
   });
 
-  // ============================================================
-  // ✅ OCCUPANCY UPDATE (Protected)
-  // ============================================================
+  // ---------------- occupancy (+1 / -1) ----------------
   router.post("/occupancy", authenticate, async (req, res) => {
     try {
       const { vehicleId, delta } = req.body;
-      const driverEmail = req.user?.email;
+      const d = Number(delta);
+      if (!vehicleId || !d)
+        return res.status(400).json({ error: "vehicleId and delta required" });
 
-      if (!driverEmail) {
-        return res.status(401).json({ error: "Invalid driver token" });
-      }
-      if (!vehicleId || typeof delta !== "number") {
-        return res
-          .status(400)
-          .json({ error: "vehicleId & delta required" });
-      }
+      const doc = db.collection("vehicles").doc(String(vehicleId));
+      const snap = await doc.get();
+      if (!snap.exists) return res.status(404).json({ error: "Vehicle not found" });
+      const v = snap.data();
 
-      const vRef = db.collection("vehicles").doc(vehicleId);
-      let next = 0;
-      let capacity = 4;
+      const cap = Number(v.capacity ?? 4);
+      const occ = Number(v.occupancy ?? 0);
+      const next = Math.max(0, Math.min(cap, occ + d));
 
-      await db.runTransaction(async (tx) => {
-        const doc = await tx.get(vRef);
-        const current = doc.exists ? doc.data().occupancy || 0 : 0;
-        capacity = doc.exists ? doc.data().capacity || 4 : 4;
-        next = Math.min(Math.max(current + delta, 0), capacity);
-        tx.set(
-          vRef,
-          { occupancy: next, updatedAt: new Date().toISOString() },
-          { merge: true }
-        );
-      });
-
-      await db.collection("driver_activity").add({
-        driverEmail,
-        vehicleId,
-        delta,
-        type: "occupancy_change",
-        createdAt: new Date().toISOString(),
-      });
-
-      broadcastToAll({
-        type: "vehicle_update",
-        data: {
-          id: vehicleId,
-          occupancy: next,
-          capacity,
-          updatedAt: new Date().toISOString(),
-        },
-      });
-
-      res.json({ ok: true, occupancy: next, capacity });
-    } catch (err) {
-      console.error("Occupancy error:", err);
-      res.status(500).json({ error: "Internal server error" });
-    }
-  });
-
-  // ============================================================
-  // ✅ DRIVER → DEMAND SIGNAL (Protected)
-  // ============================================================
-  router.post("/demand", authenticate, async (req, res) => {
-    try {
-      const {
-        vehicle_id,
-        route_id: bodyRouteId,
-        direction: bodyDirection = "to",
-        stop_id = null,
-        lat,
-        lon,
-        high = true,
-        occupancy,
-      } = req.body;
-
-      const driverEmail = req.user?.email;
-      if (!driverEmail) {
-        return res.status(401).json({ error: "Invalid driver token" });
-      }
-
-      if (
-        !vehicle_id ||
-        typeof lat !== "number" ||
-        typeof lon !== "number"
-      ) {
-        return res.status(400).json({
-          error: "vehicle_id, lat, lon required",
-        });
-      }
-
-      // 🔍 Resolve assignment for demand as well
-      const assignment = await getActiveAssignmentForVehicle(vehicle_id);
-      const effectiveRouteId =
-        assignment?.route_id || (bodyRouteId ? String(bodyRouteId) : null);
-      const effectiveDirection =
-        assignment?.direction ||
-        (typeof bodyDirection === "string" &&
-        bodyDirection.toLowerCase() === "fro"
-          ? "fro"
-          : "to");
-
-      const now = Date.now();
-      const ttlMs = 8 * 60 * 1000; // 8 minutes
-
-      const signal = {
-        vehicle_id,
-        route_id: effectiveRouteId || null,
-        direction: effectiveDirection,
-        stop_id: stop_id || null,
-        lat,
-        lon,
-        high: !!high,
-        ts: now,
-        expires_at: now + ttlMs,
-        driverEmail,
-        occupancy: typeof occupancy === "number" ? occupancy : undefined,
-      };
-
-      // Write demand_signals
-      await db.collection("demand_signals").add(signal);
-
-      // Mirror on vehicle doc
-      const vRef = db.collection("vehicles").doc(vehicle_id);
-      await vRef.set(
+      await doc.set(
         {
-          demand_high: !!high,
-          demand_ts: now,
+          occupancy: next,
+          status: next > 0 ? "active" : "idle",
           updatedAt: new Date().toISOString(),
-          currentRoute: effectiveRouteId || null,
-          direction: effectiveDirection,
         },
         { merge: true }
       );
 
-      // Broadcast to WS clients
-      broadcastToAll({
-        type: "demand_update",
-        data: {
-          vehicle_id,
-          demand_high: !!high,
-          ts: now,
-          route_id: effectiveRouteId || null,
-          direction: effectiveDirection,
-        },
-      });
+      // 🔁 Now reconcile reservations ONLY when driver explicitly adds a passenger
+      if (d > 0) await reconcileReservations(vehicleId, d);
 
-      res.json({ ok: true });
-    } catch (err) {
-      console.error("Demand signal error:", err);
-      res.status(500).json({ error: "Internal server error" });
+      const updated = (await doc.get()).data();
+      broadcastWS("vehicle", shapeVehicle(vehicleId, updated));
+      res.json({ ok: true, occupancy: next });
+    } catch (e) {
+      console.error("occupancy err", e);
+      res.status(500).json({ error: "occupancy failed" });
     }
   });
 
-  // ============================================================
-  // ✅ ACTIVE DEMAND FEED (Public/Lightweight)
-  // ============================================================
-  router.get("/demand/active", async (req, res) => {
-    try {
-      const { route_id, direction } = req.query;
-      const now = Date.now();
-      const since = now - 10 * 60 * 1000; // last 10 minutes
-
-      const snap = await db
-        .collection("demand_signals")
-        .where("ts", ">=", since)
-        .get();
-
-      let rows = snap.docs
-        .map((d) => d.data())
-        .filter((s) => s.expires_at > now && s.high);
-
-      if (route_id) {
-        rows = rows.filter(
-          (s) => String(s.route_id) === String(route_id)
-        );
-      }
-
-      if (direction && (direction === "to" || direction === "fro")) {
-        rows = rows.filter((s) => s.direction === direction);
-      }
-
-      res.json(rows);
-    } catch (err) {
-      console.error("Active demand fetch error:", err);
-      res.status(500).json({ error: "Internal server error" });
-    }
-  });
-
-  // ============================================================
-  // ✅ TRIP START/STOP (Protected)
-  // ============================================================
+  // ---------------- trip start / stop ----------------
   router.post("/trip", authenticate, async (req, res) => {
     try {
-      const { vehicleId, action, route_id: bodyRouteId } = req.body;
-      const driverEmail = req.user?.email;
+      const { vehicleId, action, route_id } = req.body;
+      if (!vehicleId)
+        return res.status(400).json({ error: "vehicleId required" });
+      const act = (action || "").toLowerCase();
+      if (!["start", "stop"].includes(act))
+        return res.status(400).json({ error: "invalid action" });
 
-      if (!driverEmail) {
-        return res.status(401).json({ error: "Invalid driver token" });
-      }
-      if (!vehicleId || !action) {
-        return res
-          .status(400)
-          .json({ error: "vehicleId & action required" });
-      }
-
-      const assignment = await getActiveAssignmentForVehicle(vehicleId);
-      const effectiveRouteId =
-        assignment?.route_id || (bodyRouteId ? String(bodyRouteId) : null);
-      const effectiveDirection = assignment?.direction || null;
-
-      const vRef = db.collection("vehicles").doc(vehicleId);
-      const now = new Date();
-
-      let status = "idle";
-      if (action === "start") status = "running";
-      else if (action === "stop") status = "idle";
-
-      const vUpdate = {
-        driverEmail,
-        status,
-        currentRoute: effectiveRouteId || null,
-        updatedAt: now.toISOString(),
+      const doc = db.collection("vehicles").doc(String(vehicleId));
+      const payload = {
+        status: act === "start" ? "active" : "idle",
+        updatedAt: new Date().toISOString(),
       };
-      if (effectiveDirection) vUpdate.direction = effectiveDirection;
+      if (act === "start" && route_id) payload.currentRoute = route_id;
 
-      await vRef.set(vUpdate, { merge: true });
-
-      await db.collection("driver_activity").add({
-        driverEmail,
-        vehicleId,
-        route_id: effectiveRouteId || null,
-        direction: effectiveDirection || null,
-        status,
-        type: "trip_control",
-        action,
-        createdAt: now.toISOString(),
-      });
-
-      broadcastToAll({
-        type: "vehicle_update",
-        data: {
-          id: vehicleId,
-          ...vUpdate,
-        },
-      });
-
-      res.json({ ok: true, status });
-    } catch (err) {
-      console.error("Trip control error:", err);
-      res.status(500).json({ error: "Internal server error" });
+      await doc.set(payload, { merge: true });
+      const shaped = shapeVehicle(vehicleId, (await doc.get()).data());
+      broadcastWS("vehicle", shaped);
+      res.json({ ok: true });
+    } catch (e) {
+      console.error("trip err", e);
+      res.status(500).json({ error: "trip failed" });
     }
   });
 
-  // ============================================================
-  // ✅ TRIP DIRECTION DETECTION (Protected)
-  // ============================================================
-  router.post("/trip/detect-direction", authenticate, async (req, res) => {
+  // ---------------- demand (heat button) ----------------
+  router.post("/demand", authenticate, async (req, res) => {
     try {
-      const { vehicleId, lat, lng } = req.body;
-      const driverEmail = req.user?.email;
+      const { vehicle_id, route_id, direction = "to", lat, lon, high = true } =
+        req.body;
+      if (!vehicle_id || !route_id)
+        return res.status(400).json({ error: "vehicle_id & route_id required" });
+      if (typeof lat !== "number" || typeof lon !== "number")
+        return res.status(400).json({ error: "lat/lon required" });
 
-      if (!driverEmail) {
-        return res.status(401).json({ error: "Invalid driver token" });
-      }
-      if (!vehicleId || typeof lat !== "number" || typeof lng !== "number") {
-        return res
-          .status(400)
-          .json({ error: "vehicleId, lat, lng required" });
-      }
-
-      const vRef = db.collection("vehicles").doc(vehicleId);
-      const vSnap = await vRef.get();
-      if (!vSnap.exists) {
-        return res.status(404).json({ error: "Vehicle not found" });
-      }
-
-      const vehicle = vSnap.data();
-      const routeId = vehicle.currentRoute || vehicle.assignedRouteId;
-
-      if (!routeId) {
-        return res
-          .status(400)
-          .json({ error: "Vehicle has no route assigned" });
-      }
-
-      const routeSnap = await db.collection("routes").doc(routeId).get();
-      if (!routeSnap.exists) {
-        return res.status(404).json({ error: "Route not found" });
-      }
-
-      const route = routeSnap.data();
-      const toStops = route.directions?.to || [];
-      const startStop = toStops[0];
-      const endStop = toStops[toStops.length - 1];
-
-      if (!startStop || !endStop) {
-        return res
-          .status(400)
-          .json({ error: "Incomplete route directions" });
-      }
-
-      const distToStart = haversine(
-        lat,
-        lng,
-        startStop.location.latitude,
-        startStop.location.longitude
-      );
-      const distToEnd = haversine(
-        lat,
-        lng,
-        endStop.location.latitude,
-        endStop.location.longitude
-      );
-
-      const direction =
-        distToStart <= distToEnd ? "to" : "fro";
-      const now = new Date();
-
+      const ts = Date.now();
+      const vRef = db.collection("vehicles").doc(String(vehicle_id));
       await vRef.set(
         {
-          driverEmail,
+          currentRoute: route_id,
           direction,
-          status: "waiting",
-          directionDetectedAt: now.toISOString(),
-          location: { lat, lng, timestamp: Date.now() },
-          updatedAt: now.toISOString(),
+          demand_high: !!high,
+          demand_ts: ts,
+          location: { lat, lng: lon, timestamp: ts },
+          updatedAt: new Date(ts).toISOString(),
         },
         { merge: true }
       );
 
-      await db.collection("driver_activity").add({
-        driverEmail,
-        vehicleId,
-        routeId,
+      await db.collection("demand_signals").add({
+        route_id,
+        vehicle_id,
         direction,
         lat,
-        lng,
-        status: "waiting",
-        type: "direction_detected",
-        createdAt: now.toISOString(),
+        lon,
+        high,
+        ts,
+        expires_at: ts + 10 * 60 * 1000,
       });
 
-      res.json({
-        ok: true,
-        message: `Direction detected: ${direction.toUpperCase()}`,
-        route: routeId,
-        direction,
-        startStop: startStop.stop_name,
-        endStop: endStop.stop_name,
-        distanceFromStart: Math.round(distToStart),
-        distanceFromEnd: Math.round(distToEnd),
-        status: "waiting",
-      });
-    } catch (err) {
-      console.error("🚨 Trip direction detection error:", err);
-      res.status(500).json({ error: "Internal server error" });
+      const v = (await vRef.get()).data();
+      broadcastWS("demand_update", { route_id, vehicle_id, lat, lon, high });
+      broadcastWS("vehicle", shapeVehicle(vehicle_id, v));
+      res.json({ ok: true });
+    } catch (e) {
+      console.error("demand err", e);
+      res.status(500).json({ error: "demand failed" });
     }
   });
 
-  /** Utility: Haversine Distance (in meters) */
-  function haversine(lat1, lon1, lat2, lon2) {
-    const R = 6371e3;
-    const φ1 = (lat1 * Math.PI) / 180;
-    const φ2 = (lat2 * Math.PI) / 180;
-    const Δφ = ((lat2 - lat1) * Math.PI) / 180;
-    const Δλ = ((lon2 - lon1) * Math.PI) / 180;
-    const a =
-      Math.sin(Δφ / 2) ** 2 +
-      Math.cos(φ1) * Math.cos(φ2) * Math.sin(Δλ / 2) ** 2;
-    return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-  }
+  // ---------------- driver assignment ----------------
+  router.get("/assignment", authenticate, async (req, res) => {
+    try {
+      const email =
+        req.user?.email ||
+        req.user?.uid ||
+        req.user?.id ||
+        req.user?.user_id;
+      if (!email) return res.status(400).json({ error: "no identity" });
+
+      const snap = await db
+        .collection("assignments")
+        .where("driver_email", "==", email)
+        .where("active", "==", true)
+        .limit(1)
+        .get();
+      if (snap.empty) return res.status(404).json({ error: "no active assignment" });
+      const doc = snap.docs[0];
+      res.json({ assignment: { id: doc.id, ...doc.data() } });
+    } catch (e) {
+      console.error("assign err", e);
+      res.status(500).json({ error: "assignment failed" });
+    }
+  });
 
   return router;
 }

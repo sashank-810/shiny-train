@@ -83,7 +83,7 @@ function normalizeDirections(directions = {}) {
  * Compute reservation summary (waiting_count per stop sequence)
  * used both by the HTTP GET and by WS broadcasts.
  */
-async function computeReservationSummary(db, routeId, direction) {
+export async function computeReservationSummary(db, routeId, direction) {
   const docRef = db.collection("routes").doc(routeId);
   const routeDoc = await docRef.get();
   if (!routeDoc.exists) {

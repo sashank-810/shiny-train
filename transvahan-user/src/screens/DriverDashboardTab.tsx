@@ -1,3 +1,4 @@
+// transvahan-user/src/screens/DriverDashboardTab.tsx
 import React, { useEffect, useRef, useState } from "react";
 import {
   View,
@@ -10,61 +11,84 @@ import {
 } from "react-native";
 import MapView, { Marker, PROVIDER_GOOGLE } from "react-native-maps";
 import * as Location from "expo-location";
-import axios from "axios";
 import { useAuth } from "../auth/authContext";
 import DemandIndicator from "../components/DemandIndicator";
 import { apiClient } from "../api/client";
 
-const API_BASE_URL = "https://derick-unmentionable-overdistantly.ngrok-free.dev";
-const ASPECT_RATIO = Dimensions.get("window").width / Dimensions.get("window").height;
-
-/**
- * TEMPORARY: For BUS-101, we know from Firestore/Assignments that
- * it is assigned to route_id "001" in the "to" direction.
- *
- * Later this can be driven by assignments, but for now this ensures
- * driver_activity.route_id matches `routes/001` instead of "R1".
- */
-const VEHICLE_ID = "BUS-101";
-const ROUTE_ID_FOR_THIS_VEHICLE = "001";
-const ROUTE_DIRECTION_FOR_THIS_VEHICLE: "to" | "fro" = "to";
+const ASPECT_RATIO =
+  Dimensions.get("window").width / Dimensions.get("window").height;
 
 export default function DriverDashboardTab() {
   const { token, user } = useAuth();
+
   const [location, setLocation] = useState<any>(null);
   const [loading, setLoading] = useState(true);
+
+  const [vehicleId, setVehicleId] = useState<string | null>(null);
+  const [routeId, setRouteId] = useState<string | null>(null);
+  const [direction, setDirection] = useState<"to" | "fro">("to");
+
   const [occupancy, setOccupancy] = useState<number>(0);
   const [capacity, setCapacity] = useState<number>(4);
   const [tripActive, setTripActive] = useState<boolean>(false);
   const [demandHigh, setDemandHigh] = useState<boolean>(false);
 
-  const cleanupRef = useRef<(() => void) | null>(null);
-  const wsCleanupRef = useRef<(() => void) | null>(null);
+  const gpsWatchRef = useRef<null | Location.LocationSubscription>(null);
+  const wsCleanupRef = useRef<null | (() => void)>(null);
 
-  /* ------------------------ Fetch Current Vehicle ------------------------ */
+  // ------------------------ 1) Load driver assignment + vehicle ------------------------
   useEffect(() => {
-    const fetchVehicle = async () => {
+    (async () => {
       try {
-        const { data } = await axios.get(`${API_BASE_URL}/vehicle/${VEHICLE_ID}`, {
-          headers: { Authorization: `Bearer ${token}` },
-        });
-        setOccupancy(data.occupancy ?? 0);
-        setCapacity(data.capacity ?? 4);
-        setDemandHigh(!!data.demand_high);
+        const data = await apiClient.getDriverAssignment?.();
+        const a = data?.assignment || data;
+        if (a) {
+          setVehicleId(a.vehicle_id);
+          setRouteId(String(a.route_id));
+          setDirection(
+            a.direction === "fro" || a.direction === "FRO" ? "fro" : "to"
+          );
+        }
+      } catch (err: any) {
+        console.warn(
+          "⚠️ Could not load driver assignment:",
+          err?.message || err
+        );
+        // you can hardcode dev fallback if needed:
+        // setVehicleId("BUS-101"); setRouteId("001");
+      }
+    })();
+  }, []);
+
+  useEffect(() => {
+    if (!vehicleId) return;
+    (async () => {
+      try {
+        const res = await apiClient.getVehicles();
+        const found = (res as any[])?.find(
+          (v) => v.id === vehicleId || v.vehicle_id === vehicleId
+        );
+        if (found) {
+          setOccupancy(found.occupancy ?? 0);
+          setCapacity(found.capacity ?? 4);
+          setDemandHigh(!!found.demand_high);
+        }
       } catch (err) {
         console.warn("⚠️ Could not load vehicle:", (err as any)?.message || err);
       }
-    };
-    fetchVehicle();
-  }, []);
+    })();
+  }, [vehicleId]);
 
-  /* ------------------------ WS subscribe to vehicle feed ------------------------ */
+  // ------------------------ 2) WS: live vehicle updates (occupancy, demand_high, etc.) ------------------------
   useEffect(() => {
+    if (!vehicleId) return;
+
     (async () => {
-      wsCleanupRef.current = await apiClient.subscribeVehicles((msg: any) => {
-        if (msg.type === "vehicle" && msg?.data?.id) {
+      wsCleanupRef.current = await apiClient.subscribeVehicles(async (msg: any) => {
+        if (msg.type === "vehicle" && msg.data) {
           const v = msg.data;
-          if (v.id === VEHICLE_ID || v.vehicle_id === VEHICLE_ID) {
+          const id = v.id || v.vehicle_id;
+          if (String(id) === String(vehicleId)) {
             if (typeof v.occupancy === "number") setOccupancy(v.occupancy);
             if (typeof v.capacity === "number") setCapacity(v.capacity);
             setDemandHigh(!!v.demand_high);
@@ -72,7 +96,9 @@ export default function DriverDashboardTab() {
         }
         if (msg.type === "demand_update") {
           const d = msg.data;
-          if (d?.vehicle_id === VEHICLE_ID) setDemandHigh(!!d.demand_high);
+          if (d?.vehicle_id && String(d.vehicle_id) === String(vehicleId)) {
+            setDemandHigh(!!d.demand_high);
+          }
         }
       });
     })();
@@ -80,88 +106,91 @@ export default function DriverDashboardTab() {
     return () => {
       if (wsCleanupRef.current) wsCleanupRef.current();
     };
-  }, []);
+  }, [vehicleId]);
 
-  /* ------------------------ Location + Telemetry Loop ------------------------ */
+  // ------------------------ 3) High-frequency telemetry loop ------------------------
   useEffect(() => {
     (async () => {
-      const { status } = await Location.requestForegroundPermissionsAsync();
-      if (status !== "granted") {
-        Alert.alert("Permission denied", "Location access required to update shuttle position.");
+      if (!vehicleId) {
         setLoading(false);
         return;
       }
 
-      const loc = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High });
-      setLocation(loc);
+      const { status } = await Location.requestForegroundPermissionsAsync();
+      if (status !== "granted") {
+        Alert.alert(
+          "Permission denied",
+          "Location access is required to update shuttle position."
+        );
+        setLoading(false);
+        return;
+      }
+
+      const first = await Location.getCurrentPositionAsync({
+        accuracy: Location.Accuracy.Highest,
+      });
+      setLocation(first);
       setLoading(false);
 
-      const watcher = await Location.watchPositionAsync(
+      // 🔥 800ms / 2m: world-class snappy tracking
+      const sub = await Location.watchPositionAsync(
         {
-          accuracy: Location.Accuracy.High,
-          timeInterval: 5000,          // update every 5s
-          distanceInterval: 5,         // or every 5 meters
+          accuracy: Location.Accuracy.Highest,
+          timeInterval: 800, // ~0.8 second between updates
+          distanceInterval: 2, // or every 2 meters
         },
         async (pos) => {
           setLocation(pos);
           try {
-            // Telemetry always tagged with the correct route & direction
-            await axios.post(
-              `${API_BASE_URL}/driver/telemetry`,
-              {
-                vehicleId: VEHICLE_ID,
-                lat: pos.coords.latitude,
-                lng: pos.coords.longitude,
-                occupancy,
-                status: tripActive ? "running" : "idle",
-                route_id: ROUTE_ID_FOR_THIS_VEHICLE,
-                direction: ROUTE_DIRECTION_FOR_THIS_VEHICLE,
-              },
-              { headers: { Authorization: `Bearer ${token}` } }
-            );
-            console.log("✅ Telemetry sent", pos.coords);
-          } catch (err) {
-            console.warn("❌ Telemetry failed:", (err as any)?.message || err);
+            // NOTE: we don't send occupancy here – only GPS + status
+            await apiClient.sendTelemetry?.({
+              vehicleId,
+              lat: pos.coords.latitude,
+              lng: pos.coords.longitude,
+              status: tripActive ? "active" : "idle",
+              route_id: routeId || undefined,
+              direction,
+            });
+          } catch (err: any) {
+            console.warn("❌ Telemetry failed:", err?.message || err);
           }
         }
       );
 
-      cleanupRef.current = () => watcher.remove();
+      gpsWatchRef.current = sub;
     })();
 
     return () => {
-      if (cleanupRef.current) cleanupRef.current();
+      if (gpsWatchRef.current) {
+        gpsWatchRef.current.remove();
+        gpsWatchRef.current = null;
+      }
     };
-  }, [tripActive, occupancy, token]);
+  }, [vehicleId, routeId, direction, tripActive]);
 
-  /* ------------------------ Occupancy Control ------------------------ */
+  // ------------------------ 4) Occupancy control (+1 / -1) ------------------------
   const updateOccupancy = async (delta: number) => {
+    if (!vehicleId) return;
     try {
-      const newOcc = Math.max(0, Math.min(capacity, occupancy + delta));
-      setOccupancy(newOcc);
-      await axios.post(
-        `${API_BASE_URL}/driver/occupancy`,
-        { vehicleId: VEHICLE_ID, delta },
-        { headers: { Authorization: `Bearer ${token}` } }
-      );
-    } catch {
+      const next = Math.max(0, Math.min(capacity, occupancy + delta));
+      setOccupancy(next); // optimistic UI
+      await apiClient.updateOccupancy?.({ vehicleId, delta });
+    } catch (err) {
       Alert.alert("Update Failed", "Could not update occupancy.");
+      console.error("❌ occupancy update:", err);
     }
   };
 
-  /* ------------------------ Trip Control ------------------------ */
+  // ------------------------ 5) Trip control ------------------------
   const toggleTrip = async () => {
+    if (!vehicleId) return;
     try {
       const action = tripActive ? "stop" : "start";
-      await axios.post(
-        `${API_BASE_URL}/driver/trip`,
-        {
-          vehicleId: VEHICLE_ID,
-          action,
-          route_id: ROUTE_ID_FOR_THIS_VEHICLE,
-        },
-        { headers: { Authorization: `Bearer ${token}` } }
-      );
+      await apiClient.controlTrip?.({
+        vehicleId,
+        action,
+        route_id: routeId || undefined,
+      });
       setTripActive(!tripActive);
     } catch (err) {
       Alert.alert("Trip Control Failed", "Could not update trip status.");
@@ -169,37 +198,46 @@ export default function DriverDashboardTab() {
     }
   };
 
-  /* ------------------------ Demand Button ------------------------ */
+  // ------------------------ 6) Demand (heat) signal button ------------------------
   const sendDemand = async () => {
     try {
+      if (!vehicleId) {
+        Alert.alert("Missing vehicle", "No vehicle assigned to this driver.");
+        return;
+      }
+      if (!routeId) {
+        Alert.alert("Missing route", "No route assigned. Contact admin.");
+        return;
+      }
       if (!location?.coords) {
         Alert.alert("Location missing", "Current GPS fix not available.");
         return;
       }
+
       const body = {
-        vehicle_id: VEHICLE_ID,
-        route_id: ROUTE_ID_FOR_THIS_VEHICLE,
-        direction: ROUTE_DIRECTION_FOR_THIS_VEHICLE,
+        vehicle_id: vehicleId,
+        route_id: routeId,
+        direction,
         stop_id: null,
         lat: location.coords.latitude,
         lon: location.coords.longitude,
         high: true,
-        occupancy,
       };
-      setDemandHigh(true);
-      await apiClient.sendDemand!(body);
+
+      setDemandHigh(true); // optimistic
+      await apiClient.sendDemand?.(body);
     } catch (err) {
       setDemandHigh(false);
       Alert.alert("Failed", "Could not send demand signal.");
     }
   };
 
-  /* ------------------------ UI ------------------------ */
+  // ------------------------ UI ------------------------
   if (loading) {
     return (
       <View style={styles.center}>
         <ActivityIndicator size="large" color="#16a34a" />
-        <Text>Fetching GPS location...</Text>
+        <Text>Fetching GPS location…</Text>
       </View>
     );
   }
@@ -211,16 +249,33 @@ export default function DriverDashboardTab() {
         latitudeDelta: 0.01,
         longitudeDelta: 0.01 * ASPECT_RATIO,
       }
-    : { latitude: 13.0213, longitude: 77.567, latitudeDelta: 0.01, longitudeDelta: 0.01 * ASPECT_RATIO };
+    : {
+        latitude: 13.0213,
+        longitude: 77.567,
+        latitudeDelta: 0.01,
+        longitudeDelta: 0.01 * ASPECT_RATIO,
+      };
 
   return (
     <View style={{ flex: 1 }}>
-      <MapView provider={PROVIDER_GOOGLE} style={{ flex: 0.6 }} region={region} showsUserLocation>
+      <MapView
+        provider={PROVIDER_GOOGLE}
+        style={{ flex: 0.6 }}
+        region={region}
+        showsUserLocation
+      >
         {location && (
           <Marker
-            coordinate={{ latitude: location.coords.latitude, longitude: location.coords.longitude }}
+            coordinate={{
+              latitude: location.coords.latitude,
+              longitude: location.coords.longitude,
+            }}
             title={user?.name || "Driver"}
-            description={`Vehicle ${VEHICLE_ID}`}
+            description={
+              vehicleId
+                ? `Vehicle ${vehicleId}${routeId ? ` • Route ${routeId}` : ""}`
+                : "No vehicle assigned"
+            }
           />
         )}
       </MapView>
@@ -228,9 +283,9 @@ export default function DriverDashboardTab() {
       <View style={styles.panel}>
         <Text style={styles.driverName}>{user?.name || "Driver"}</Text>
         <Text style={styles.subText}>{user?.email}</Text>
-        <Text style={styles.subText}>Vehicle: {VEHICLE_ID}</Text>
         <Text style={styles.subText}>
-          Route: {ROUTE_ID_FOR_THIS_VEHICLE} ({ROUTE_DIRECTION_FOR_THIS_VEHICLE.toUpperCase()})
+          Vehicle: {vehicleId || "—"}{" "}
+          {routeId ? `• Route ${routeId} (${direction.toUpperCase()})` : ""}
         </Text>
 
         <View style={{ marginTop: 8, marginBottom: 12 }}>
@@ -238,7 +293,10 @@ export default function DriverDashboardTab() {
         </View>
 
         <View style={styles.occRow}>
-          <TouchableOpacity style={styles.occBtn} onPress={() => updateOccupancy(-1)}>
+          <TouchableOpacity
+            style={styles.occBtn}
+            onPress={() => updateOccupancy(-1)}
+          >
             <Text style={styles.occBtnText}>−</Text>
           </TouchableOpacity>
 
@@ -246,19 +304,29 @@ export default function DriverDashboardTab() {
             {occupancy} / {capacity}
           </Text>
 
-          <TouchableOpacity style={styles.occBtn} onPress={() => updateOccupancy(+1)}>
+          <TouchableOpacity
+            style={styles.occBtn}
+            onPress={() => updateOccupancy(+1)}
+          >
             <Text style={styles.occBtnText}>+</Text>
           </TouchableOpacity>
         </View>
 
         <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 12 }}>
-          <TouchableOpacity style={[styles.tripBtn, { backgroundColor: "#16a34a", flex: 1 }]} onPress={toggleTrip}>
-            <Text style={styles.tripBtnText}>{tripActive ? "Stop Trip" : "Start Trip"}</Text>
+          <TouchableOpacity
+            style={[styles.tripBtn, { backgroundColor: "#16a34a", flex: 1 }]}
+            onPress={toggleTrip}
+            disabled={!vehicleId}
+          >
+            <Text style={styles.tripBtnText}>
+              {tripActive ? "Stop Trip" : "Start Trip"}
+            </Text>
           </TouchableOpacity>
 
           <TouchableOpacity
             style={[styles.tripBtn, { backgroundColor: "#2563eb", flex: 1 }]}
             onPress={sendDemand}
+            disabled={!vehicleId || !routeId}
           >
             <Text style={styles.tripBtnText}>High demand here</Text>
           </TouchableOpacity>

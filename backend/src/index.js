@@ -199,7 +199,10 @@ const server = app.listen(PORT, () =>
 
 const wss = new WebSocketServer({ noServer: true });
 
-// -------------- WebSocket upgrade & broadcast unchanged ------------------
+// 🔗 Make wss globally visible for broadcast helpers in other route modules
+globalThis.__transvahan_wss__ = wss;
+
+// -------------- WebSocket upgrade & broadcast ------------------
 server.on("upgrade", (req, socket, head) => {
   try {
     const url = req.url || "";
@@ -228,7 +231,6 @@ server.on("upgrade", (req, socket, head) => {
 });
 
 wss.on("connection", (ws, req) => {
-  // unchanged broadcast logic
   let roleGuess = req.roleParam || "user";
   const clientIp =
     req.headers["x-forwarded-for"]?.split(",")[0] ||
@@ -250,6 +252,7 @@ wss.on("connection", (ws, req) => {
         })
       );
     } catch {}
+    // Periodic fallback broadcast (most live updates now also pushed directly)
     broadcastInterval = setInterval(async () => {
       try {
         const snapshot = await db.collection("vehicles").get();
