@@ -25,6 +25,8 @@ import stopsRoutes from "./routes/stops.js";
 import plannerRoutes from "./routes/planner.js";
 import liveRoutes from "./routes/live.js";
 import assignmentRoutes from "./routes/assignment.js";
+import { runReservationReaper } from "./services/reservationReaper.js";
+
 
 // 🔹 New imports
 import reportsRoutes from "./routes/reports.js";
@@ -349,5 +351,9 @@ app.get("/health", async (_req, res) => {
 // 🔹 Launch background trip summarizer
 setInterval(() => runTripSynthesizer(db), 30000);
 console.log("🕒 TripSynth initialized (30s interval)");
+
+// 🔹 Launch reservation reaper (detect missed reservations)
+setInterval(() => runReservationReaper(db), 5000);
+console.log("🕒 ReservationReaper initialized (5s interval)");
 
 export { db, wss };

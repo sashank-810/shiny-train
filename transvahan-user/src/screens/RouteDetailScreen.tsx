@@ -1,4 +1,4 @@
-//transvahan-user/src/screens/RouteDetailScreen.tsx
+// transvahan-user/src/screens/RouteDetailScreen.tsx
 import React, { useEffect, useRef, useState } from "react";
 import {
   View,
@@ -106,6 +106,12 @@ export default function RouteDetailScreen({ route }: any) {
   );
   const [myReservation, setMyReservation] = useState<any | null>(null);
 
+  // “shuttle arriving at your reserved stop” banner
+  const [arrivalAlert, setArrivalAlert] = useState<{
+    message: string;
+    vehicleLabel: string;
+  } | null>(null);
+
   // store last position per vehicle to compute heading
   const prevPosRef = useRef<Record<string, LatLng>>({});
 
@@ -142,7 +148,6 @@ export default function RouteDetailScreen({ route }: any) {
         `/routes/${routeId}/reservations/my`,
         { params: { direction: dir } }
       );
-      // 🔧 FIX: backend returns the reservation directly, not { reservation: ... }
       setMyReservation(data || null);
     } catch (err) {
       console.warn("Error loading my reservation:", err);
@@ -198,7 +203,6 @@ export default function RouteDetailScreen({ route }: any) {
     const fetchShapeForDirection = async (dir: "to" | "fro") => {
       try {
         const { data } = await http.get(`/routes/${routeData.id}/shape`, {
-          // force=1 here regenerates and overwrites any old non-Google shapes
           params: { direction: dir, force: "1" },
         });
         if (
@@ -224,7 +228,10 @@ export default function RouteDetailScreen({ route }: any) {
         );
         return null;
       } catch (err: any) {
-        console.warn(`❌ Error loading route shape for ${dir}:`, err?.message || err);
+        console.warn(
+          `❌ Error loading route shape for ${dir}:`,
+          err?.message || err
+        );
         return null;
       }
     };
@@ -242,7 +249,6 @@ export default function RouteDetailScreen({ route }: any) {
         let finalTo = toShape;
         let finalFro = froShape;
 
-        // If one direction failed, reuse the other one reversed (still road-following).
         if (!finalTo && finalFro) {
           finalTo = [...finalFro].slice().reverse();
         }
@@ -327,11 +333,10 @@ export default function RouteDetailScreen({ route }: any) {
               });
               setReservationSummary(bySeq);
 
-              // Also refresh my own reservation state (e.g. when marked boarded)
+              // Also refresh my own reservation state (e.g. when marked boarded/expired)
               refreshMyReservation(routeData.id, direction);
             }
           }
-          // heat_update messages are available here if you want
         });
       } catch (err) {
         console.warn("Error subscribing to reservation updates:", err);
@@ -355,6 +360,7 @@ export default function RouteDetailScreen({ route }: any) {
     setReservationDest(null);
     setReservationError(null);
     setReservationStatus(null);
+    setArrivalAlert(null);
   }, [routeData.id, direction]);
 
   // Get active direction stops
@@ -366,6 +372,78 @@ export default function RouteDetailScreen({ route }: any) {
       !isNaN(s.lat) &&
       !isNaN(s.lon)
   );
+
+  // Filter vehicles for this route + direction
+  const visibleVehicles = vehicles.filter(
+    (v) =>
+      String(v.route_id).trim().toLowerCase() ===
+        String(routeData.id).trim().toLowerCase() &&
+      v.direction?.toLowerCase() === direction.toLowerCase()
+  );
+
+  // Only keep vehicles with a non-empty label (fixes the blank bullet)
+  const labeledVehicles = visibleVehicles.filter((v) =>
+    ((v.vehicle_id || v.plateNo || "").toString().trim().length > 0)
+  );
+
+  // 🔔 Watch buses vs my reserved source stop → show "arriving soon" banner
+  useEffect(() => {
+    if (!myReservation) {
+      setArrivalAlert(null);
+      return;
+    }
+
+    const srcSeq = Number(myReservation.source_sequence);
+    if (!Number.isFinite(srcSeq)) {
+      setArrivalAlert(null);
+      return;
+    }
+
+    const srcStop = stops.find(
+      (s: any) => Number(s.sequence) === srcSeq
+    );
+    if (
+      !srcStop ||
+      typeof srcStop.lat !== "number" ||
+      typeof srcStop.lon !== "number"
+    ) {
+      setArrivalAlert(null);
+      return;
+    }
+
+    let closest: any = null;
+    let minDist = Infinity;
+
+    labeledVehicles.forEach((v) => {
+      if (
+        String(v.route_id).trim().toLowerCase() !==
+        String(routeData.id).trim().toLowerCase()
+      )
+        return;
+      if ((v.direction || "").toLowerCase() !== direction.toLowerCase())
+        return;
+      if (typeof v.lat !== "number" || typeof v.lon !== "number") return;
+
+      const d = haversine(srcStop.lat, srcStop.lon, v.lat, v.lon);
+      if (d < minDist) {
+        minDist = d;
+        closest = v;
+      }
+    });
+
+    const ARRIVAL_THRESHOLD_METERS = 120; // tweakable
+
+    if (closest && minDist <= ARRIVAL_THRESHOLD_METERS) {
+      const label =
+        closest.vehicle_id || closest.plateNo || closest.id || "Bus";
+      setArrivalAlert({
+        vehicleLabel: label,
+        message: `Your shuttle ${label} is arriving at ${srcStop.stop_name}.`,
+      });
+    } else {
+      setArrivalAlert(null);
+    }
+  }, [myReservation, labeledVehicles, stops, direction, routeData.id]);
 
   if (loading)
     return (
@@ -385,19 +463,6 @@ export default function RouteDetailScreen({ route }: any) {
   const center = validStops[Math.floor(validStops.length / 2)];
   const start = validStops[0];
   const end = validStops[validStops.length - 1];
-
-  // Filter vehicles for this route + direction
-  const visibleVehicles = vehicles.filter(
-    (v) =>
-      String(v.route_id).trim().toLowerCase() ===
-        String(routeData.id).trim().toLowerCase() &&
-      v.direction?.toLowerCase() === direction.toLowerCase()
-  );
-
-  // Only keep vehicles with a non-empty label (fixes the blank bullet)
-  const labeledVehicles = visibleVehicles.filter((v) =>
-    ((v.vehicle_id || v.plateNo || "").toString().trim().length > 0)
-  );
 
   // ---------- ETA helpers ----------
 
@@ -468,7 +533,6 @@ export default function RouteDetailScreen({ route }: any) {
 
       console.log("🧠 ETA raw response:", etaData);
 
-      // 1️⃣ Backwards compatibility with old ML fields
       let etaMinRaw: number | null =
         typeof etaData?.predicted_eta_min === "number"
           ? etaData.predicted_eta_min
@@ -476,7 +540,6 @@ export default function RouteDetailScreen({ route }: any) {
           ? etaData.predicted_eta_s / 60
           : null;
 
-      // 2️⃣ New Google Maps ETA fields
       if (etaMinRaw == null) {
         if (typeof etaData?.eta_minutes === "number") {
           etaMinRaw = etaData.eta_minutes;
@@ -694,7 +757,7 @@ export default function RouteDetailScreen({ route }: any) {
       >
         {polylineCoords.length > 1 && (
           <Polyline
-            key={`route_${routeData.id}_${direction}`} // force re-mount on direction change
+            key={`route_${routeData.id}_${direction}`}
             coordinates={polylineCoords}
             strokeWidth={6}
             strokeColor={color}
@@ -742,6 +805,15 @@ export default function RouteDetailScreen({ route }: any) {
           🚌 <Text style={{ fontWeight: "700" }}>Direction:</Text>{" "}
           {start.stop_name} → {end.stop_name}
         </Text>
+
+        {/* Shuttle arriving banner */}
+        {arrivalAlert && (
+          <View style={[styles.alertBanner, { borderColor: color }]}>
+            <Text style={styles.alertText}>
+              🚏 {arrivalAlert.message}
+            </Text>
+          </View>
+        )}
 
         {shapeLoading && (
           <Text style={styles.info}>
@@ -866,7 +938,9 @@ export default function RouteDetailScreen({ route }: any) {
                   <TouchableOpacity
                     style={[
                       styles.reserveButton,
-                      (!reservationDest || reservationSaving || !!myReservation) && {
+                      (!reservationDest ||
+                        reservationSaving ||
+                        !!myReservation) && {
                         opacity: 0.6,
                       },
                     ]}
@@ -984,5 +1058,19 @@ const styles = StyleSheet.create({
     color: "#fff",
     fontWeight: "600",
     fontSize: 13,
+  },
+  alertBanner: {
+    marginTop: 6,
+    marginBottom: 4,
+    paddingVertical: 6,
+    paddingHorizontal: 10,
+    borderRadius: 8,
+    borderWidth: 1,
+    backgroundColor: "#fef3c7",
+  },
+  alertText: {
+    fontSize: 13,
+    fontWeight: "600",
+    color: "#92400e",
   },
 });

@@ -13,7 +13,7 @@ import MapView, { Marker, PROVIDER_GOOGLE } from "react-native-maps";
 import * as Location from "expo-location";
 import { useAuth } from "../auth/authContext";
 import DemandIndicator from "../components/DemandIndicator";
-import { apiClient } from "../api/client";
+import { apiClient, http } from "../api/client";
 
 const ASPECT_RATIO =
   Dimensions.get("window").width / Dimensions.get("window").height;
@@ -32,6 +32,11 @@ export default function DriverDashboardTab() {
   const [capacity, setCapacity] = useState<number>(4);
   const [tripActive, setTripActive] = useState<boolean>(false);
   const [demandHigh, setDemandHigh] = useState<boolean>(false);
+
+  // Upcoming reservations data for this route+direction
+  const [routeStops, setRouteStops] = useState<any[]>([]);
+  const [reservationSummary, setReservationSummary] = useState<any[]>([]);
+  const [loadingReservations, setLoadingReservations] = useState(false);
 
   const gpsWatchRef = useRef<null | Location.LocationSubscription>(null);
   const wsCleanupRef = useRef<null | (() => void)>(null);
@@ -54,8 +59,6 @@ export default function DriverDashboardTab() {
           "⚠️ Could not load driver assignment:",
           err?.message || err
         );
-        // you can hardcode dev fallback if needed:
-        // setVehicleId("BUS-101"); setRouteId("001");
       }
     })();
   }, []);
@@ -74,33 +77,102 @@ export default function DriverDashboardTab() {
           setDemandHigh(!!found.demand_high);
         }
       } catch (err) {
-        console.warn("⚠️ Could not load vehicle:", (err as any)?.message || err);
+        console.warn(
+          "⚠️ Could not load vehicle:",
+          (err as any)?.message || err
+        );
       }
     })();
   }, [vehicleId]);
+
+  // ------------------------ 1b) Load stops + reservation summary for this route+direction ------------------------
+  useEffect(() => {
+    if (!routeId) {
+      setRouteStops([]);
+      setReservationSummary([]);
+      return;
+    }
+
+    (async () => {
+      try {
+        setLoadingReservations(true);
+
+        const [routeRes, summaryRes] = await Promise.all([
+          http.get(`/routes/${routeId}`),
+          http.get(`/routes/${routeId}/reservations/summary`, {
+            params: { direction },
+          }),
+        ]);
+
+        const routeData = routeRes.data;
+        const dirStops = routeData?.directions?.[direction] || [];
+        setRouteStops(dirStops);
+        setReservationSummary(summaryRes.data?.stops || []);
+      } catch (err: any) {
+        console.warn(
+          "⚠️ Could not load route/reservations:",
+          err?.message || err
+        );
+        setRouteStops([]);
+        setReservationSummary([]);
+      } finally {
+        setLoadingReservations(false);
+      }
+    })();
+  }, [routeId, direction]);
+
+  // ------------------------ 1c) WS: live reservation updates for this route+direction ------------------------
+  useEffect(() => {
+    if (!routeId) return;
+
+    let cleanup: any;
+
+    (async () => {
+      if (!apiClient.subscribeReservations) return;
+      cleanup = await apiClient.subscribeReservations((msg: any) => {
+        if (msg.type !== "reservation_update" || !msg.data) return;
+        const d = msg.data;
+        const sameRoute =
+          String(d.route_id).trim().toLowerCase() ===
+          String(routeId).trim().toLowerCase();
+        const sameDir =
+          (d.direction || "to").toString().toLowerCase() ===
+          direction.toLowerCase();
+        if (!sameRoute || !sameDir) return;
+
+        setReservationSummary(d.stops || []);
+      });
+    })();
+
+    return () => {
+      if (cleanup) cleanup();
+    };
+  }, [routeId, direction]);
 
   // ------------------------ 2) WS: live vehicle updates (occupancy, demand_high, etc.) ------------------------
   useEffect(() => {
     if (!vehicleId) return;
 
     (async () => {
-      wsCleanupRef.current = await apiClient.subscribeVehicles(async (msg: any) => {
-        if (msg.type === "vehicle" && msg.data) {
-          const v = msg.data;
-          const id = v.id || v.vehicle_id;
-          if (String(id) === String(vehicleId)) {
-            if (typeof v.occupancy === "number") setOccupancy(v.occupancy);
-            if (typeof v.capacity === "number") setCapacity(v.capacity);
-            setDemandHigh(!!v.demand_high);
+      wsCleanupRef.current = await apiClient.subscribeVehicles(
+        async (msg: any) => {
+          if (msg.type === "vehicle" && msg.data) {
+            const v = msg.data;
+            const id = v.id || v.vehicle_id;
+            if (String(id) === String(vehicleId)) {
+              if (typeof v.occupancy === "number") setOccupancy(v.occupancy);
+              if (typeof v.capacity === "number") setCapacity(v.capacity);
+              setDemandHigh(!!v.demand_high);
+            }
+          }
+          if (msg.type === "demand_update") {
+            const d = msg.data;
+            if (d?.vehicle_id && String(d.vehicle_id) === String(vehicleId)) {
+              setDemandHigh(!!d.demand_high);
+            }
           }
         }
-        if (msg.type === "demand_update") {
-          const d = msg.data;
-          if (d?.vehicle_id && String(d.vehicle_id) === String(vehicleId)) {
-            setDemandHigh(!!d.demand_high);
-          }
-        }
-      });
+      );
     })();
 
     return () => {
@@ -132,17 +204,15 @@ export default function DriverDashboardTab() {
       setLocation(first);
       setLoading(false);
 
-      // 🔥 800ms / 2m: world-class snappy tracking
       const sub = await Location.watchPositionAsync(
         {
           accuracy: Location.Accuracy.Highest,
-          timeInterval: 800, // ~0.8 second between updates
-          distanceInterval: 2, // or every 2 meters
+          timeInterval: 800,
+          distanceInterval: 2,
         },
         async (pos) => {
           setLocation(pos);
           try {
-            // NOTE: we don't send occupancy here – only GPS + status
             await apiClient.sendTelemetry?.({
               vehicleId,
               lat: pos.coords.latitude,
@@ -232,6 +302,31 @@ export default function DriverDashboardTab() {
     }
   };
 
+  // ------------------------ Derived: stops with active reservations ------------------------
+  const stopsWithWaiting = (() => {
+    if (!routeStops.length || !reservationSummary.length) return [];
+
+    const bySeq: Record<number, number> = {};
+    reservationSummary.forEach((s: any) => {
+      const seq = Number(s.sequence);
+      if (!Number.isFinite(seq)) return;
+      bySeq[seq] = Number(s.waiting_count ?? 0);
+    });
+
+    return routeStops
+      .map((s: any, idx: number) => {
+        const seq = Number(
+          Number.isFinite(s.sequence) ? s.sequence : idx
+        );
+        return {
+          ...s,
+          sequence: seq,
+          waiting_count: bySeq[seq] || 0,
+        };
+      })
+      .filter((s: any) => s.waiting_count > 0);
+  })();
+
   // ------------------------ UI ------------------------
   if (loading) {
     return (
@@ -273,7 +368,9 @@ export default function DriverDashboardTab() {
             title={user?.name || "Driver"}
             description={
               vehicleId
-                ? `Vehicle ${vehicleId}${routeId ? ` • Route ${routeId}` : ""}`
+                ? `Vehicle ${vehicleId}${
+                    routeId ? ` • Route ${routeId}` : ""
+                  }`
                 : "No vehicle assigned"
             }
           />
@@ -312,7 +409,9 @@ export default function DriverDashboardTab() {
           </TouchableOpacity>
         </View>
 
-        <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 12 }}>
+        <View
+          style={{ flexDirection: "row", justifyContent: "space-between", gap: 12 }}
+        >
           <TouchableOpacity
             style={[styles.tripBtn, { backgroundColor: "#16a34a", flex: 1 }]}
             onPress={toggleTrip}
@@ -330,6 +429,28 @@ export default function DriverDashboardTab() {
           >
             <Text style={styles.tripBtnText}>High demand here</Text>
           </TouchableOpacity>
+        </View>
+
+        {/* Upcoming reservations list */}
+        <View style={{ marginTop: 16 }}>
+          <Text style={styles.sectionTitle}>Upcoming reservations</Text>
+          {loadingReservations ? (
+            <Text style={styles.subText}>Loading reservations…</Text>
+          ) : stopsWithWaiting.length === 0 ? (
+            <Text style={styles.subText}>
+              No active reservations on this route.
+            </Text>
+          ) : (
+            stopsWithWaiting.map((s: any) => (
+              <Text
+                key={s.stop_id || s.sequence}
+                style={styles.subText}
+              >
+                • {s.stop_name || `Stop ${s.sequence}`} —{" "}
+                {s.waiting_count} waiting
+              </Text>
+            ))
+          )}
         </View>
       </View>
     </View>
@@ -373,4 +494,9 @@ const styles = StyleSheet.create({
     alignItems: "center",
   },
   tripBtnText: { color: "#fff", fontSize: 16, fontWeight: "700" },
+  sectionTitle: {
+    fontSize: 16,
+    fontWeight: "700",
+    marginBottom: 4,
+  },
 });
