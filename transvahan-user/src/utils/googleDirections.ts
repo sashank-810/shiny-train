@@ -9,12 +9,25 @@
  * concatenate the returned geometry.
  */
 
-const fetch = (...args) =>
-    import("node-fetch").then(({ default: fetch }) => fetch(...args));
+// @ts-ignore: no type declarations for 'node-fetch'
+const fetch = (...args: any[]) =>
+    import("node-fetch").then(({ default: nodeFetch }) =>
+      (nodeFetch as any)(...args)
+    );
   
   // You can point this to your own OSRM instance if you deploy one.
   const OSRM_BASE =
     process.env.OSRM_BASE_URL || "https://router.project-osrm.org";
+  
+  type Stop = {
+    location?: {
+      latitude?: number | string | null;
+      longitude?: number | string | null;
+    } | null;
+  };
+  
+  type LatLon = { latitude: number; longitude: number };
+  type Point = { lat: number; lon: number };
   
   /**
    * Call OSRM route service for a single segment: origin → destination
@@ -22,7 +35,7 @@ const fetch = (...args) =>
    *
    * Returns an array of { lat, lon } following the road network.
    */
-  async function fetchOsrmSegment(origin, destination) {
+  async function fetchOsrmSegment(origin: LatLon, destination: LatLon): Promise<Point[]> {
     const oLat = Number(origin.latitude);
     const oLon = Number(origin.longitude);
     const dLat = Number(destination.latitude);
@@ -58,15 +71,15 @@ const fetch = (...args) =>
     }
   
     const route = json.routes[0];
-    const coords = route.geometry?.coordinates || [];
+    const coords: [number, number][] = route.geometry?.coordinates || [];
   
     // coords are [lon, lat]; convert → {lat, lon}
-    return coords.map(([lon, lat]) => ({
+    return coords.map(([lon, lat]: [number, number]) => ({
       lat,
       lon,
     }));
   }
-  
+
   /**
    * Build a full route polyline that visits ALL stops in order.
    *
@@ -77,7 +90,7 @@ const fetch = (...args) =>
    *
    * NO straight-line approximation is ever used.
    */
-  export async function getRoutePolylineForStops(stops) {
+  export async function getRoutePolylineForStops(stops: Stop[] | readonly Stop[]): Promise<Point[]> {
     if (!Array.isArray(stops) || stops.length < 2) {
       return [];
     }
@@ -127,9 +140,10 @@ const fetch = (...args) =>
   
         allPoints.push(...seg);
       } catch (e) {
+        const errMsg = e instanceof Error ? e.message : String(e);
         console.warn(
           `[OSRM] Failed segment ${i} → ${i + 1}:`,
-          e.message || e
+          errMsg
         );
         // IMPORTANT: do NOT fabricate a straight line; just skip.
       }
